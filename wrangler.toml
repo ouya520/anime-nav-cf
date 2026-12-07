@@ -9,7 +9,6 @@ binding = "ASSETS"
 [[d1_databases]]
 binding = "DB"
 database_name = "anime-nav-db"
-database_id = "YOUR_D1_DATABASE_ID"
 
 [triggers]
 crons = ["0 * * * *"]
