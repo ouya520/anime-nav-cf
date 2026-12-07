@@ -17,6 +17,8 @@ const ANIME_THEMES = [
 ];
 
 let schemaReady = false;
+let refreshInFlight = null;
+const WALLPAPER_TTL_MS = 3600 * 1000;
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -178,7 +180,7 @@ function formatItem(row) {
   };
 }
 
-async function pickWallhaven(params, minBytes = 0) {
+async function pickWallhaven(params, minBytes = 0, excludeUrl = '') {
   const sample = [...ANIME_THEMES].sort(() => Math.random() - 0.5).slice(0, 4);
   for (const theme of [...sample, null]) {
     const q = new URLSearchParams(params);
@@ -196,34 +198,44 @@ async function pickWallhaven(params, minBytes = 0) {
         const avgFav = valid.reduce((sum, it) => sum + (it.favorites || 0), 0) / valid.length;
         let pool = valid.filter((it) => (it.favorites || 0) > avgFav);
         if (!pool.length) pool = valid.filter((it) => (it.favorites || 0) >= avgFav);
-        return pool[Math.floor(Math.random() * pool.length)].path;
+        const fresh = excludeUrl ? pool.filter((it) => it.path !== excludeUrl) : pool;
+        const finalPool = fresh.length ? fresh : pool;
+        return finalPool[Math.floor(Math.random() * finalPool.length)].path;
       }
     } catch (_) {}
   }
   return null;
 }
 
-async function pickBest(baseParams, primaryAtleast, fallbackAtleast, minBytes) {
-  const primary = await pickWallhaven({ ...baseParams, atleast: primaryAtleast }, minBytes);
+async function pickBest(baseParams, primaryAtleast, fallbackAtleast, minBytes, excludeUrl = '') {
+  const primary = await pickWallhaven({ ...baseParams, atleast: primaryAtleast }, minBytes, excludeUrl);
   if (primary) return primary;
-  return pickWallhaven({ ...baseParams, atleast: fallbackAtleast }, minBytes);
+  return pickWallhaven({ ...baseParams, atleast: fallbackAtleast }, minBytes, excludeUrl);
 }
 
 async function refreshWallpapers(env) {
-  await ensureSchema(env);
-  const now = Date.now();
-  const [pcUrl, mobileUrl] = await Promise.all([
-    pickBest({ categories: '010', purity: '100', sorting: 'favorites', order: 'desc', ratios: '16x9,16x10' }, '3840x2160', '2560x1440', 800 * 1024),
-    pickBest({ categories: '010', purity: '100', sorting: 'favorites', order: 'desc', ratios: '9x16,10x16' }, '1440x2560', '1080x1920', 400 * 1024),
-  ]);
-  const stmts = [];
-  if (pcUrl) {
-    stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('bg_pc', pcUrl, now));
-  }
-  if (mobileUrl) {
-    stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('bg_mobile', mobileUrl, now));
-  }
-  if (stmts.length) await env.DB.batch(stmts);
+  if (refreshInFlight) return refreshInFlight;
+  refreshInFlight = (async () => {
+    await ensureSchema(env);
+    const [curPc, curMobile] = await Promise.all([
+      getSetting(env, 'bg_pc'),
+      getSetting(env, 'bg_mobile'),
+    ]);
+    const now = Date.now();
+    const pcUrl = await pickBest({ categories: '010', purity: '100', sorting: 'favorites', order: 'desc', ratios: '16x9,16x10' }, '3840x2160', '2560x1440', 800 * 1024, curPc);
+    const mobileUrl = await pickBest({ categories: '010', purity: '100', sorting: 'favorites', order: 'desc', ratios: '9x16,10x16' }, '1440x2560', '1080x1920', 400 * 1024, curMobile);
+    const stmts = [];
+    if (pcUrl) {
+      stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('bg_pc', pcUrl, now));
+    }
+    if (mobileUrl) {
+      stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('bg_mobile', mobileUrl, now));
+    }
+    if (stmts.length) await env.DB.batch(stmts);
+  })().finally(() => {
+    refreshInFlight = null;
+  });
+  return refreshInFlight;
 }
 
 export default {
@@ -231,7 +243,7 @@ export default {
     ctx.waitUntil(refreshWallpapers(env));
   },
 
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
 
@@ -244,18 +256,31 @@ export default {
     if (path === '/api/wallpaper') {
       await ensureSchema(env);
       const kind = url.searchParams.get('type') === 'mobile' ? 'bg_mobile' : 'bg_pc';
-      let row = await env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind(kind).first();
+      let row = await env.DB.prepare('SELECT value, updated_at FROM settings WHERE key = ?').bind(kind).first();
       if (!row || !row.value) {
         await refreshWallpapers(env);
-        row = await env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind(kind).first();
+        row = await env.DB.prepare('SELECT value, updated_at FROM settings WHERE key = ?').bind(kind).first();
+      } else if (Date.now() - Number(row.updated_at || 0) > WALLPAPER_TTL_MS) {
+        ctx.waitUntil(refreshWallpapers(env));
       }
       let target = row && row.value;
       if (!target) return new Response('No wallpaper available', { status: 502 });
 
+      const etag = `"${kind}-${row.updated_at || 0}"`;
+      if (request.headers.get('If-None-Match') === etag) {
+        return new Response(null, {
+          status: 304,
+          headers: {
+            'ETag': etag,
+            'Cache-Control': 'no-cache',
+          },
+        });
+      }
+
       let imgRes = await fetch(target, { headers: { 'User-Agent': 'Mozilla/5.0 anime-nav-cf/1.0' } });
       if (!imgRes.ok) {
         await refreshWallpapers(env);
-        row = await env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind(kind).first();
+        row = await env.DB.prepare('SELECT value, updated_at FROM settings WHERE key = ?').bind(kind).first();
         target = row && row.value;
         if (target) {
           imgRes = await fetch(target, { headers: { 'User-Agent': 'Mozilla/5.0 anime-nav-cf/1.0' } });
@@ -265,7 +290,8 @@ export default {
       return new Response(imgRes.body, {
         headers: {
           'Content-Type': imgRes.headers.get('Content-Type') || 'image/jpeg',
-          'Cache-Control': 'public, max-age=1800',
+          'ETag': `"${kind}-${(row && row.updated_at) || 0}"`,
+          'Cache-Control': 'no-cache',
         },
       });
     }
