@@ -1,0 +1,30 @@
+CREATE TABLE IF NOT EXISTS groups (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL UNIQUE,
+  icon TEXT DEFAULT 'material-symbols:folder-outline',
+  sort INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  group_id INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  url TEXT NOT NULL,
+  icon_type INTEGER NOT NULL DEFAULT 3,
+  icon_src TEXT DEFAULT '',
+  icon_text TEXT DEFAULT '',
+  icon_bg TEXT DEFAULT '#2b5aed',
+  open_method INTEGER NOT NULL DEFAULT 2,
+  sort INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  FOREIGN KEY (group_id) REFERENCES groups(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_items_group ON items(group_id, sort);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
