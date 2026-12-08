@@ -568,6 +568,19 @@ async function refreshWallpapers(env, ctx) {
   return refreshInFlight;
 }
 
+async function getLikedFlags(env) {
+  const [curPc, curMobile, favPc, favMobile] = await Promise.all([
+    getSetting(env, 'bg_pc'),
+    getSetting(env, 'bg_mobile'),
+    getJsonArray(env, 'wp_favorites_pc'),
+    getJsonArray(env, 'wp_favorites_mobile'),
+  ]);
+  return {
+    likedPc: Boolean(curPc && favPc.some((f) => f && f.url === curPc)),
+    likedMobile: Boolean(curMobile && favMobile.some((f) => f && f.url === curMobile)),
+  };
+}
+
 export default {
   async scheduled(_event, env, ctx) {
     ctx.waitUntil(refreshWallpapers(env, ctx));
@@ -583,8 +596,8 @@ export default {
 
     if (path === '/api/config') {
       await ensureSchema(env);
-      const initialized = await isInitialized(env);
-      return ok({ brandName: env.BRAND_NAME || 'AnimeNav', initialized });
+      const [initialized, likedFlags] = await Promise.all([isInitialized(env), getLikedFlags(env)]);
+      return ok({ brandName: env.BRAND_NAME || 'AnimeNav', initialized, ...likedFlags });
     }
 
     if (path === '/api/wallpaper') {
@@ -801,7 +814,7 @@ export default {
 
       if (path === '/api/panel/wallpaper/refresh') {
         await refreshWallpapers(env, ctx);
-        return ok();
+        return ok(await getLikedFlags(env));
       }
 
       if (path === '/api/panel/wallpaper/feedback') {
@@ -820,18 +833,35 @@ export default {
         const now = Date.now();
         const stmts = [];
         let newWeight = null;
-        if (curTheme) {
-          const curW = Math.max(1, Math.min(50, Number(weights[curTheme] ?? 10)));
-          newWeight = action === 'like' ? Math.min(50, curW + 6) : Math.max(1, curW - 4);
-          weights[curTheme] = newWeight;
-          stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('wp_theme_weights', JSON.stringify(weights), now));
-        }
+        let finalAction = action;
+        let likedNow = false;
         if (action === 'like' && curUrl) {
-          const nextFavs = [{ url: curUrl, theme: curTheme || '' }, ...favs.filter((f) => f && f.url !== curUrl)].slice(0, 100);
-          stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind(cfg.favKey, JSON.stringify(nextFavs), now));
-          if (blacklist.includes(curUrl)) {
-            const nextBl = blacklist.filter((u) => u !== curUrl);
-            stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('wp_blacklist', JSON.stringify(nextBl), now));
+          const alreadyLiked = favs.some((f) => f && f.url === curUrl);
+          if (alreadyLiked) {
+            finalAction = 'unlike';
+            likedNow = false;
+            const nextFavs = favs.filter((f) => f && f.url !== curUrl);
+            stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind(cfg.favKey, JSON.stringify(nextFavs), now));
+            if (curTheme) {
+              const curW = Math.max(1, Math.min(50, Number(weights[curTheme] ?? 10)));
+              newWeight = Math.max(1, curW - 6);
+              weights[curTheme] = newWeight;
+              stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('wp_theme_weights', JSON.stringify(weights), now));
+            }
+          } else {
+            likedNow = true;
+            const nextFavs = [{ url: curUrl, theme: curTheme || '' }, ...favs.filter((f) => f && f.url !== curUrl)].slice(0, 100);
+            stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind(cfg.favKey, JSON.stringify(nextFavs), now));
+            if (blacklist.includes(curUrl)) {
+              const nextBl = blacklist.filter((u) => u !== curUrl);
+              stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('wp_blacklist', JSON.stringify(nextBl), now));
+            }
+            if (curTheme) {
+              const curW = Math.max(1, Math.min(50, Number(weights[curTheme] ?? 10)));
+              newWeight = Math.min(50, curW + 6);
+              weights[curTheme] = newWeight;
+              stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('wp_theme_weights', JSON.stringify(weights), now));
+            }
           }
         }
         if (action === 'dislike' && curUrl) {
@@ -841,12 +871,18 @@ export default {
           stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('wp_blacklist', JSON.stringify(nextBl), now));
           stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind(cfg.favKey, JSON.stringify(nextFavs), now));
           stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind(cfg.queueKey, JSON.stringify(nextQueue), now));
+          if (curTheme) {
+            const curW = Math.max(1, Math.min(50, Number(weights[curTheme] ?? 10)));
+            newWeight = Math.max(1, curW - 4);
+            weights[curTheme] = newWeight;
+            stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('wp_theme_weights', JSON.stringify(weights), now));
+          }
         }
         if (stmts.length) await env.DB.batch(stmts);
         if (action === 'dislike') {
           await advanceWallpaperKind(env, kindKey, ctx);
         }
-        return ok({ action, theme: curTheme, weight: newWeight, refreshed: action === 'dislike' });
+        return ok({ action: finalAction, liked: likedNow, theme: curTheme, weight: newWeight, refreshed: action === 'dislike', ...(await getLikedFlags(env)) });
       }
 
       if (path === '/api/panel/wallpaper/prev') {
@@ -872,7 +908,7 @@ export default {
           stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('bg_mobile_history', JSON.stringify(restMob), now));
         }
         if (stmts.length) await env.DB.batch(stmts);
-        return ok({ switched: true });
+        return ok({ switched: true, ...(await getLikedFlags(env)) });
       }
 
       if (path === '/api/panel/wallpaper/config/get') {

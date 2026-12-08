@@ -510,7 +510,7 @@
       transition: opacity 0.2s ease, background 0.2s ease, transform 0.2s ease;
     }
     .wp-btn:hover { opacity: 1; background: rgba(15, 23, 42, 0.58); }
-    .wp-btn.liked { opacity: 1; color: #4ade80; border-color: rgba(74, 222, 128, 0.55); background: rgba(22, 101, 52, 0.45); }
+    .wp-btn.liked { opacity: 1; color: #fb7185; border-color: rgba(251, 113, 133, 0.72); background: rgba(225, 29, 72, 0.34); box-shadow: 0 0 12px rgba(244, 63, 94, 0.38); }
     .wp-btn.disliked { opacity: 1; color: #f87171; border-color: rgba(248, 113, 113, 0.55); }
     .wp-field { margin-bottom: 10px; }
     .wp-field label { display: block; font-size: 12px; color: rgba(255, 255, 255, 0.9); text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85); margin-bottom: 4px; }
@@ -752,6 +752,9 @@
             if (el) el.textContent = res.data.brandName;
           }
           applyAuthMode(res.data.initialized !== false);
+          if (typeof syncLikedUI === 'function') {
+            syncLikedUI(res.data);
+          }
         }
       } catch (_) {}
     }
@@ -1103,13 +1106,42 @@
       return preloadAndSwapBg();
     }
 
+    const LIKED_CACHE_KEY = 'anime_nav_wp_liked_v1';
+    const wpLikeBtn = document.getElementById('wp-like-btn');
+    let wpLikedState = { likedPc: false, likedMobile: false };
+    try {
+      const savedLiked = JSON.parse(localStorage.getItem(LIKED_CACHE_KEY) || 'null');
+      if (savedLiked && typeof savedLiked === 'object') {
+        wpLikedState = { likedPc: Boolean(savedLiked.likedPc), likedMobile: Boolean(savedLiked.likedMobile) };
+      }
+    } catch (_) {}
+
+    function renderLikedBtn() {
+      const isMob = window.innerWidth <= 768;
+      const on = isMob ? wpLikedState.likedMobile : wpLikedState.likedPc;
+      wpLikeBtn.classList.toggle('liked', Boolean(on));
+      wpLikeBtn.title = on ? '已喜欢（再次点击取消喜欢）' : '喜欢这张壁纸（提高同类主题权重）';
+    }
+
+    function syncLikedUI(data) {
+      if (data && (typeof data.likedPc === 'boolean' || typeof data.likedMobile === 'boolean')) {
+        if (typeof data.likedPc === 'boolean') wpLikedState.likedPc = data.likedPc;
+        if (typeof data.likedMobile === 'boolean') wpLikedState.likedMobile = data.likedMobile;
+        try { localStorage.setItem(LIKED_CACHE_KEY, JSON.stringify(wpLikedState)); } catch (_) {}
+      }
+      renderLikedBtn();
+    }
+    renderLikedBtn();
+    window.addEventListener('resize', renderLikedBtn);
+
     const wpRefreshBtn = document.getElementById('wp-refresh-btn');
     wpRefreshBtn.onclick = async () => {
       if (wpRefreshBtn.classList.contains('spinning')) return;
       wpRefreshBtn.classList.add('spinning');
       try {
-        await api('/api/panel/wallpaper/refresh');
-        reloadWallpaperBg();
+        const res = await api('/api/panel/wallpaper/refresh');
+        await reloadWallpaperBg();
+        syncLikedUI(res);
       } catch (err) {
         alert(err.message || '切换壁纸失败');
       } finally {
@@ -1120,21 +1152,31 @@
     const wpPrevBtn = document.getElementById('wp-prev-btn');
     wpPrevBtn.onclick = async () => {
       try {
-        await api('/api/panel/wallpaper/prev');
+        const res = await api('/api/panel/wallpaper/prev');
         await reloadWallpaperBg();
+        syncLikedUI(res);
       } catch (err) {
         alert(err.message || '暂无上一张壁纸记录');
       }
     };
 
-    const wpLikeBtn = document.getElementById('wp-like-btn');
+    let likeLockedUntil = 0;
     wpLikeBtn.onclick = async () => {
+      const now = Date.now();
+      if (now < likeLockedUntil) return;
+      likeLockedUntil = now + 400;
+      const isMob = window.innerWidth <= 768;
+      const type = isMob ? 'mobile' : 'pc';
+      const prevState = { ...wpLikedState };
+      if (isMob) wpLikedState.likedMobile = !wpLikedState.likedMobile;
+      else wpLikedState.likedPc = !wpLikedState.likedPc;
+      renderLikedBtn();
       try {
-        const type = window.innerWidth <= 768 ? 'mobile' : 'pc';
-        await api('/api/panel/wallpaper/feedback', { action: 'like', type });
-        wpLikeBtn.classList.add('liked');
-        setTimeout(() => wpLikeBtn.classList.remove('liked'), 1200);
+        const res = await api('/api/panel/wallpaper/feedback', { action: 'like', type });
+        syncLikedUI(res);
       } catch (err) {
+        wpLikedState = prevState;
+        renderLikedBtn();
         alert(err.message || '反馈失败');
       }
     };
@@ -1146,8 +1188,9 @@
       wpRefreshBtn.classList.add('spinning');
       try {
         const type = window.innerWidth <= 768 ? 'mobile' : 'pc';
-        await api('/api/panel/wallpaper/feedback', { action: 'dislike', type });
+        const res = await api('/api/panel/wallpaper/feedback', { action: 'dislike', type });
         await reloadWallpaperBg();
+        syncLikedUI(res);
       } catch (err) {
         alert(err.message || '切换壁纸失败');
       } finally {
