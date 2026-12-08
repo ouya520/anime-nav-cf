@@ -973,11 +973,19 @@ async function getWallpaperMeta(env) {
   const customMobile = map.wp_custom_mobile?.value || '';
   const favPc = parseJsonArr(map.wp_favorites_pc?.value);
   const favMobile = parseJsonArr(map.wp_favorites_mobile?.value);
+  const wpVerPc = customPc
+    ? `"custom-pc-${map.wp_custom_pc?.updated_at || 0}"`
+    : (curPc ? `"pc-${map.bg_pc?.updated_at || 0}"` : '');
+  const wpVerMobile = customMobile
+    ? `"custom-mobile-${map.wp_custom_mobile?.updated_at || 0}"`
+    : (curMobile ? `"mobile-${map.bg_mobile?.updated_at || 0}"` : '');
   return {
     likedPc: Boolean(curPc && favPc.some((f) => f && f.url === curPc)),
     likedMobile: Boolean(curMobile && favMobile.some((f) => f && f.url === curMobile)),
     directUrlPc: customPc || curPc || '',
     directUrlMobile: customMobile || curMobile || '',
+    wpVerPc,
+    wpVerMobile,
   };
 }
 

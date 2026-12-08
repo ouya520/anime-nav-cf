@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" style="background:#0f172a">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -16,18 +16,28 @@
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
     }
     body { position: relative; z-index: 0; }
-    body::before {
-      content: '';
+    .bg-layer {
       position: fixed;
       inset: 0;
-      z-index: -1;
       pointer-events: none;
-      background-color: #0f172a;
-      background-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.34) 0%, rgba(0, 0, 0, 0) 22%), var(--bg-url, url('/api/wallpaper?type=pc'));
       background-size: cover;
       background-position: center;
       background-repeat: no-repeat;
-      will-change: transform;
+      will-change: opacity, transform;
+    }
+    #bg-stage {
+      z-index: -3;
+      background-color: #0f172a;
+    }
+    #bg-a, #bg-b {
+      z-index: -2;
+      opacity: 0;
+      transition: opacity 0.22s ease;
+    }
+    #bg-a.visible, #bg-b.visible { opacity: 1; }
+    #bg-scrim {
+      z-index: -1;
+      background-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.34) 0%, rgba(0, 0, 0, 0) 22%);
     }
 
     #top-tabs {
@@ -682,9 +692,6 @@
     .hidden { display: none !important; }
 
     @media (max-width: 768px) {
-      body::before {
-        background-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.34) 0%, rgba(0, 0, 0, 0) 22%), var(--bg-url-mobile, url('/api/wallpaper?type=mobile'));
-      }
       #top-tabs {
         height: 46px;
         flex-wrap: nowrap;
@@ -707,6 +714,47 @@
   </style>
 </head>
 <body>
+  <div id="bg-stage" class="bg-layer"></div>
+  <div id="bg-a" class="bg-layer"></div>
+  <div id="bg-b" class="bg-layer"></div>
+  <div id="bg-scrim" class="bg-layer"></div>
+  <script>
+    (function () {
+      var mode = window.innerWidth <= 768 ? 'mobile' : 'pc';
+      window.__wpBootMode = mode;
+      window.__wpPainted = false;
+      window.__wpBootBlobUrl = '';
+      window.__wpBootCacheHit = false;
+      try {
+        var thumb = localStorage.getItem('anime_nav_wp_thumb_' + mode);
+        if (thumb) {
+          var st = document.getElementById('bg-stage');
+          if (st) st.style.backgroundImage = 'url(' + JSON.stringify(thumb) + ')';
+        }
+      } catch (_) {}
+      try {
+        if ('caches' in window) {
+          caches.open('anime-nav-bg-v1').then(function (cache) {
+            return cache.match('/__local_wp_' + mode);
+          }).then(function (res) {
+            if (!res) return null;
+            return res.blob();
+          }).then(function (blob) {
+            if (!blob || window.__wpPainted) return;
+            var u = URL.createObjectURL(blob);
+            if (window.__wpPainted) { URL.revokeObjectURL(u); return; }
+            window.__wpBootBlobUrl = u;
+            window.__wpBootCacheHit = true;
+            var layerA = document.getElementById('bg-a');
+            if (layerA) {
+              layerA.style.backgroundImage = 'url(' + JSON.stringify(u) + ')';
+              layerA.classList.add('visible');
+            }
+          }).catch(function () {});
+        }
+      } catch (_) {}
+    })();
+  </script>
   <div id="login-view" class="hidden">
     <form id="login-form" class="login-card">
       <h1 id="brand-title" class="login-title">AnimeNav</h1>
@@ -913,24 +961,61 @@
       }
     }
 
+    const GROUPS_CACHE_KEY = 'anime_nav_groups_cache_v1';
+    let lastGroupsJson = '';
+
+    function clearGroupsCache() {
+      lastGroupsJson = '';
+      try { localStorage.removeItem(GROUPS_CACHE_KEY); } catch (_) {}
+    }
+
+    function hydrateCachedApp() {
+      if (!getToken()) return false;
+      try {
+        const raw = localStorage.getItem(GROUPS_CACHE_KEY);
+        if (!raw) return false;
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return false;
+        groupsData = parsed;
+        lastGroupsJson = raw;
+        document.getElementById('login-view').classList.add('hidden');
+        document.getElementById('app-view').classList.remove('hidden');
+        renderTabs();
+        renderCards();
+        adjustMobileSearchOffset();
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
     async function loadConfig() {
       try {
         const res = await fetch('/api/config').then((r) => r.json());
         if (res && res.data) {
+          lastConfigData = res.data;
           if (res.data.brandName) {
             document.title = res.data.brandName;
             const el = document.getElementById('brand-title');
             if (el) el.textContent = res.data.brandName;
           }
           applyAuthMode(res.data.initialized !== false);
+          if (res.data.initialized === false) {
+            clearGroupsCache();
+            showLogin();
+          }
           if (typeof syncLikedUI === 'function') {
             syncLikedUI(res.data);
+          }
+          if (typeof syncWallpaperWithConfig === 'function') {
+            syncWallpaperWithConfig(res.data);
           }
         }
       } catch (_) {}
     }
 
     function showLogin() {
+      clearGroupsCache();
       document.getElementById('app-view').classList.add('hidden');
       document.getElementById('login-view').classList.remove('hidden');
     }
@@ -939,10 +1024,16 @@
       document.getElementById('login-view').classList.add('hidden');
       document.getElementById('app-view').classList.remove('hidden');
       const data = await api('/api/panel/itemIcon/getListAllGroup');
-      groupsData = data.list || [];
-      renderTabs();
-      renderCards();
-      adjustMobileSearchOffset();
+      const freshList = data.list || [];
+      const freshJson = JSON.stringify(freshList);
+      if (freshJson !== lastGroupsJson) {
+        groupsData = freshList;
+        lastGroupsJson = freshJson;
+        try { localStorage.setItem(GROUPS_CACHE_KEY, freshJson); } catch (_) {}
+        renderTabs();
+        renderCards();
+        adjustMobileSearchOffset();
+      }
     }
 
     function renderTabs() {
@@ -1381,17 +1472,96 @@
       }
     }
 
-    function applyBgCss(isMob, cssUrl, newBlobUrl = '') {
-      if (isMob) {
-        const prev = activeBlobMobile;
-        activeBlobMobile = newBlobUrl;
-        document.documentElement.style.setProperty('--bg-url-mobile', `url(${JSON.stringify(cssUrl)})`);
-        if (prev && prev !== newBlobUrl) setTimeout(() => URL.revokeObjectURL(prev), 500);
-      } else {
-        const prev = activeBlobPc;
-        activeBlobPc = newBlobUrl;
-        document.documentElement.style.setProperty('--bg-url', `url(${JSON.stringify(cssUrl)})`);
-        if (prev && prev !== newBlobUrl) setTimeout(() => URL.revokeObjectURL(prev), 500);
+    const WP_CACHE_NAME = 'anime-nav-bg-v1';
+    let activeBgLayer = 'a';
+    let renderedBgMode = window.__wpBootMode || (window.innerWidth <= 768 ? 'mobile' : 'pc');
+    if (window.__wpBootBlobUrl) {
+      if (renderedBgMode === 'mobile') activeBlobMobile = window.__wpBootBlobUrl;
+      else activeBlobPc = window.__wpBootBlobUrl;
+      window.__wpBootBlobUrl = '';
+    }
+
+    function generateThumbDataUrl(img, isMob) {
+      try {
+        const w = isMob ? 18 : 32;
+        const h = isMob ? 32 : 18;
+        const cv = document.createElement('canvas');
+        cv.width = w;
+        cv.height = h;
+        const ctx2d = cv.getContext('2d');
+        if (!ctx2d) return '';
+        const iw = img.naturalWidth || w;
+        const ih = img.naturalHeight || h;
+        const scale = Math.max(w / iw, h / ih);
+        const dw = iw * scale;
+        const dh = ih * scale;
+        ctx2d.drawImage(img, (w - dw) / 2, (h - dh) / 2, dw, dh);
+        return cv.toDataURL('image/jpeg', 0.6);
+      } catch (_) {
+        return '';
+      }
+    }
+
+    async function persistWallpaperCache(mode, blob, etag, thumb) {
+      try {
+        if ('caches' in window && blob) {
+          const cache = await caches.open(WP_CACHE_NAME);
+          await cache.put('/__local_wp_' + mode, new Response(blob, {
+            headers: { 'Content-Type': blob.type || 'image/jpeg' }
+          }));
+          if (etag) localStorage.setItem('anime_nav_wp_ver_' + mode, etag);
+        }
+        if (thumb) localStorage.setItem('anime_nav_wp_thumb_' + mode, thumb);
+      } catch (_) {}
+    }
+
+    async function clearWallpaperCache(mode) {
+      try { localStorage.removeItem('anime_nav_wp_thumb_' + mode); } catch (_) {}
+      try { localStorage.removeItem('anime_nav_wp_ver_' + mode); } catch (_) {}
+      try {
+        if ('caches' in window) {
+          const cache = await caches.open(WP_CACHE_NAME);
+          await cache.delete('/__local_wp_' + mode);
+        }
+      } catch (_) {}
+    }
+
+    function applyBgCss(isMob, cssUrl, newBlobUrl = '', thumbDataUrl = '') {
+      window.__wpPainted = true;
+      const mode = isMob ? 'mobile' : 'pc';
+      renderedBgMode = mode;
+
+      // Adopt any late-arriving boot blob so it gets revoked cleanly
+      if (window.__wpBootBlobUrl) {
+        const staleBoot = window.__wpBootBlobUrl;
+        window.__wpBootBlobUrl = '';
+        if (staleBoot !== newBlobUrl) setTimeout(() => URL.revokeObjectURL(staleBoot), 500);
+      }
+
+      const prevBlob = isMob ? activeBlobMobile : activeBlobPc;
+      if (isMob) activeBlobMobile = newBlobUrl;
+      else activeBlobPc = newBlobUrl;
+
+      const nextLayerKey = activeBgLayer === 'a' ? 'b' : 'a';
+      const curEl = document.getElementById('bg-' + activeBgLayer);
+      const nextEl = document.getElementById('bg-' + nextLayerKey);
+      if (nextEl) {
+        nextEl.style.backgroundImage = `url(${JSON.stringify(cssUrl)})`;
+        // Force reflow so transition runs smoothly
+        void nextEl.offsetWidth;
+        nextEl.classList.add('visible');
+      }
+      if (curEl) curEl.classList.remove('visible');
+      activeBgLayer = nextLayerKey;
+
+      if (thumbDataUrl) {
+        setTimeout(() => {
+          const st = document.getElementById('bg-stage');
+          if (st) st.style.backgroundImage = `url(${JSON.stringify(thumbDataUrl)})`;
+        }, 260);
+      }
+      if (prevBlob && prevBlob !== newBlobUrl) {
+        setTimeout(() => URL.revokeObjectURL(prevBlob), 500);
       }
     }
 
@@ -1413,7 +1583,8 @@
           try { await img.decode(); } catch (_) {}
           if (reqId !== wpReqSeq) return resolve(false);
           activeDirectImg = null;
-          applyBgCss(isMob, directUrl, '');
+          clearWallpaperCache(isMob ? 'mobile' : 'pc');
+          applyBgCss(isMob, directUrl, '', '');
           resolve(true);
         };
         img.onerror = () => {
@@ -1426,7 +1597,7 @@
       });
     }
 
-    async function preloadAndSwapBg(meta = {}, reqId = ++wpReqSeq, signal = null) {
+    async function preloadAndSwapBg(meta = {}, reqId = ++wpReqSeq, signal = null, silent = false) {
       const isMob = window.innerWidth <= 768;
       const type = isMob ? 'mobile' : 'pc';
       const directUrl = isMob ? (meta.directUrlMobile || '') : (meta.directUrlPc || '');
@@ -1449,6 +1620,7 @@
           }
           throw new Error(`壁纸加载失败 (HTTP ${r.status})`);
         }
+        const etag = r.headers.get('ETag') || (isMob ? (meta.wpVerMobile || '') : (meta.wpVerPc || ''));
         const blob = await r.blob();
         if (reqId !== wpReqSeq) return false;
         const blobUrl = URL.createObjectURL(blob);
@@ -1459,7 +1631,9 @@
           URL.revokeObjectURL(blobUrl);
           return false;
         }
-        applyBgCss(isMob, blobUrl, blobUrl);
+        const thumb = generateThumbDataUrl(decImg, isMob);
+        applyBgCss(isMob, blobUrl, blobUrl, thumb);
+        persistWallpaperCache(type, blob, etag, thumb);
         return true;
       } catch (err) {
         if (reqId !== wpReqSeq) return false;
@@ -1467,11 +1641,13 @@
           const okDirect = await loadDirectFallback(directUrl, isMob, reqId);
           if (okDirect) return true;
         }
-        if (err && err.name === 'AbortError') {
-          showToast('壁纸加载超时，已保留当前背景');
-          return false;
+        if (!silent) {
+          if (err && err.name === 'AbortError') {
+            showToast('壁纸加载超时，已保留当前背景');
+          } else {
+            showToast(err.message || '壁纸加载失败，已保留当前背景');
+          }
         }
-        showToast(err.message || '壁纸加载失败，已保留当前背景');
         return false;
       } finally {
         clearTimeout(timer);
@@ -1479,8 +1655,60 @@
       }
     }
 
+    async function syncWallpaperWithConfig(cfgData) {
+      if (!cfgData) return;
+      const isMob = window.innerWidth <= 768;
+      const mode = isMob ? 'mobile' : 'pc';
+      const serverVer = isMob ? (cfgData.wpVerMobile || '') : (cfgData.wpVerPc || '');
+      let localVer = '';
+      let hasCache = false;
+      try {
+        localVer = localStorage.getItem('anime_nav_wp_ver_' + mode) || '';
+        if ('caches' in window) {
+          const cache = await caches.open(WP_CACHE_NAME);
+          const m = await cache.match('/__local_wp_' + mode);
+          hasCache = Boolean(m);
+        }
+      } catch (_) {}
+
+      if (hasCache && serverVer && localVer === serverVer) {
+        return; // 0 network requests!
+      }
+      await preloadAndSwapBg(cfgData, ++wpReqSeq, null, true);
+    }
+
+    let lastConfigData = null;
+    async function switchBgForBreakpoint() {
+      const isMob = window.innerWidth <= 768;
+      const mode = isMob ? 'mobile' : 'pc';
+      if (mode === renderedBgMode) return;
+      renderedBgMode = mode;
+      try {
+        const thumb = localStorage.getItem('anime_nav_wp_thumb_' + mode);
+        if (thumb) {
+          const st = document.getElementById('bg-stage');
+          if (st) st.style.backgroundImage = `url(${JSON.stringify(thumb)})`;
+        }
+        if ('caches' in window) {
+          const cache = await caches.open(WP_CACHE_NAME);
+          const res = await cache.match('/__local_wp_' + mode);
+          if (res) {
+            const blob = await res.blob();
+            const u = URL.createObjectURL(blob);
+            const decImg = new Image();
+            decImg.src = u;
+            try { await decImg.decode(); } catch (_) {}
+            applyBgCss(isMob, u, u, thumb || '');
+            if (lastConfigData) syncWallpaperWithConfig(lastConfigData);
+            return;
+          }
+        }
+      } catch (_) {}
+      preloadAndSwapBg(lastConfigData || {}, ++wpReqSeq, null, true);
+    }
+
     function reloadWallpaperBg(meta = {}) {
-      return preloadAndSwapBg(meta, ++wpReqSeq, null);
+      return preloadAndSwapBg(meta, ++wpReqSeq, null, false);
     }
 
     const LIKED_CACHE_KEY = 'anime_nav_wp_liked_v1';
@@ -1781,14 +2009,22 @@
       if (nextIdx !== curIdx) tabs[nextIdx].click();
     }, { passive: true });
 
-    window.addEventListener('resize', adjustMobileSearchOffset);
-    loadConfig().then(() => {
-      if (!isSetupMode && getToken()) {
-        loadApp().catch(() => showLogin());
-      } else {
-        showLogin();
-      }
+    let resizeTimer = null;
+    window.addEventListener('resize', () => {
+      adjustMobileSearchOffset();
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => { switchBgForBreakpoint(); }, 180);
     });
+
+    if (getToken()) {
+      hydrateCachedApp();
+      Promise.all([
+        loadConfig(),
+        loadApp().catch(() => showLogin()),
+      ]);
+    } else {
+      loadConfig().then(() => showLogin());
+    }
   </script>
 </body>
 </html>
