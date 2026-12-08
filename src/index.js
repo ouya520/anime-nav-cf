@@ -322,6 +322,15 @@ function isSharpWallpaper(it, minBytes, maxBytes) {
   return true;
 }
 
+function shuffleArr(arr) {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
 function pickWeightedTheme(themes, weights) {
   const entries = themes.map((t) => ({
     theme: t,
@@ -347,11 +356,23 @@ async function getJsonObject(env, key) {
   }
 }
 
-async function pickWallhaven(params, themes, weights, minBytes, maxBytes, excludeSet, blacklistSet) {
+async function getJsonArray(env, key) {
+  const raw = await getSetting(env, key);
+  if (!raw) return [];
+  try {
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+async function fetchWallhavenBatch(params, themes, weights, minBytes, maxBytes, seenSet, blacklistSet) {
   const randTheme = pickWeightedTheme(themes, weights);
   const useToplist = Math.random() < 0.45;
-  const page = String(1 + Math.floor(Math.random() * (useToplist ? 2 : 3)));
   for (const theme of [randTheme, null]) {
+    const maxPage = theme ? (useToplist ? 2 : 4) : (useToplist ? 4 : 8);
+    const page = String(1 + Math.floor(Math.random() * maxPage));
     const q = new URLSearchParams({
       ...params,
       sorting: useToplist ? 'toplist' : 'favorites',
@@ -371,75 +392,176 @@ async function pickWallhaven(params, themes, weights, minBytes, maxBytes, exclud
       if (valid.length) {
         valid.sort((a, b) => (b.favorites || 0) - (a.favorites || 0));
         const topHalf = valid.slice(0, Math.max(1, Math.ceil(valid.length / 2)));
-        const fresh = excludeSet && excludeSet.size ? topHalf.filter((it) => !excludeSet.has(it.path)) : topHalf;
-        const basePool = fresh.length ? fresh : topHalf;
-        const pngPool = basePool.filter((it) => (it.file_type || '').toLowerCase() === 'image/png');
-        const finalPool = pngPool.length >= 2 ? pngPool : basePool;
-        return { url: finalPool[Math.floor(Math.random() * finalPool.length)].path, theme: theme || '' };
+        const unseen = seenSet && seenSet.size ? topHalf.filter((it) => !seenSet.has(it.path)) : topHalf;
+        const basePool = unseen.length ? unseen : topHalf;
+        const pngs = shuffleArr(basePool.filter((it) => (it.file_type || '').toLowerCase() === 'image/png'));
+        const others = shuffleArr(basePool.filter((it) => (it.file_type || '').toLowerCase() !== 'image/png'));
+        const combined = [...pngs, ...others].slice(0, 10);
+        return combined.map((it) => ({ url: it.path, theme: theme || '' }));
       }
     } catch (_) {}
   }
-  return null;
+  return [];
 }
 
-async function pickBest(baseParams, themes, weights, primaryAtleast, fallbackAtleast, minBytes, maxBytes, relaxMaxBytes, excludeSet, blacklistSet) {
-  const primary = await pickWallhaven({ ...baseParams, atleast: primaryAtleast }, themes, weights, minBytes, maxBytes, excludeSet, blacklistSet);
-  if (primary) return primary;
-  const secondary = await pickWallhaven({ ...baseParams, atleast: fallbackAtleast }, themes, weights, minBytes, maxBytes, excludeSet, blacklistSet);
-  if (secondary) return secondary;
-  return pickWallhaven({ ...baseParams, atleast: fallbackAtleast }, themes, weights, minBytes, relaxMaxBytes, excludeSet, blacklistSet);
+async function fetchBestBatch(baseParams, themes, weights, primaryAtleast, fallbackAtleast, minBytes, maxBytes, relaxMaxBytes, seenSet, blacklistSet) {
+  let batch = await fetchWallhavenBatch({ ...baseParams, atleast: primaryAtleast }, themes, weights, minBytes, maxBytes, seenSet, blacklistSet);
+  if (batch.length) return batch;
+  batch = await fetchWallhavenBatch({ ...baseParams, atleast: fallbackAtleast }, themes, weights, minBytes, maxBytes, seenSet, blacklistSet);
+  if (batch.length) return batch;
+  return fetchWallhavenBatch({ ...baseParams, atleast: fallbackAtleast }, themes, weights, minBytes, relaxMaxBytes, seenSet, blacklistSet);
 }
 
-async function refreshWallpapers(env) {
+const WP_KIND_CFG = {
+  pc: {
+    urlKey: 'bg_pc',
+    themeKey: 'bg_pc_theme',
+    histKey: 'bg_pc_history',
+    queueKey: 'wp_queue_pc',
+    favKey: 'wp_favorites_pc',
+    stepKey: 'wp_step_pc',
+    ratios: '16x9,16x10',
+    primary: '3840x2160',
+    fallback: '2560x1440',
+    minBytes: 1200 * 1024,
+    maxBytes: 5 * 1024 * 1024,
+    relaxMaxBytes: 8 * 1024 * 1024,
+  },
+  mobile: {
+    urlKey: 'bg_mobile',
+    themeKey: 'bg_mobile_theme',
+    histKey: 'bg_mobile_history',
+    queueKey: 'wp_queue_mobile',
+    favKey: 'wp_favorites_mobile',
+    stepKey: 'wp_step_mobile',
+    ratios: '9x16,10x16',
+    primary: '1440x2560',
+    fallback: '1080x1920',
+    minBytes: 600 * 1024,
+    maxBytes: 2560 * 1024,
+    relaxMaxBytes: 4 * 1024 * 1024,
+  },
+};
+
+async function refillQueue(env, kindKey, force = false) {
+  const cfg = WP_KIND_CFG[kindKey];
+  const now = Date.now();
+  if (!force) {
+    const until = Number(await getSetting(env, 'wp_refill_until') || 0);
+    if (now < until) return null;
+  }
+  await setSetting(env, 'wp_refill_until', String(now + 30000), now);
+
+  const [curUrl, rawThemes, rawCats, weights, blacklist, seen, existingQueue] = await Promise.all([
+    getSetting(env, cfg.urlKey),
+    getSetting(env, 'wp_themes'),
+    getSetting(env, 'wp_categories'),
+    getJsonObject(env, 'wp_theme_weights'),
+    getHistory(env, 'wp_blacklist'),
+    getHistory(env, 'wp_seen'),
+    getJsonArray(env, cfg.queueKey),
+  ]);
+  const themes = parseThemesList(rawThemes);
+  const categories = ['010', '100', '110', '111'].includes(rawCats) ? rawCats : '010';
+  const blacklistSet = new Set(blacklist);
+  const seenSet = new Set([curUrl, ...seen, ...existingQueue.map((q) => q && q.url)].filter(Boolean));
+
+  const freshBatch = await fetchBestBatch(
+    { categories, purity: '100', ratios: cfg.ratios },
+    themes,
+    weights,
+    cfg.primary,
+    cfg.fallback,
+    cfg.minBytes,
+    cfg.maxBytes,
+    cfg.relaxMaxBytes,
+    seenSet,
+    blacklistSet
+  );
+  if (!freshBatch.length) return existingQueue;
+
+  const map = new Map();
+  for (const item of [...existingQueue, ...freshBatch]) {
+    if (item && item.url && item.url !== curUrl && !blacklistSet.has(item.url) && !map.has(item.url)) {
+      map.set(item.url, { url: item.url, theme: item.theme || '' });
+    }
+  }
+  const merged = shuffleArr(Array.from(map.values())).slice(0, 15);
+  await setSetting(env, cfg.queueKey, JSON.stringify(merged), Date.now());
+  return merged;
+}
+
+async function advanceWallpaperKind(env, kindKey, ctx) {
+  const cfg = WP_KIND_CFG[kindKey];
+  const [curUrl, hist, queueRaw, favsRaw, seen, blacklist, stepRaw] = await Promise.all([
+    getSetting(env, cfg.urlKey),
+    getHistory(env, cfg.histKey),
+    getJsonArray(env, cfg.queueKey),
+    getJsonArray(env, cfg.favKey),
+    getHistory(env, 'wp_seen'),
+    getHistory(env, 'wp_blacklist'),
+    getSetting(env, cfg.stepKey),
+  ]);
+  const blacklistSet = new Set(blacklist);
+  let queue = queueRaw.filter((q) => q && q.url && q.url !== curUrl && !blacklistSet.has(q.url));
+  const favs = favsRaw.filter((f) => f && f.url && !blacklistSet.has(f.url));
+  let step = Number(stepRaw || 0);
+  let picked = null;
+  let usedFav = false;
+
+  if (step >= 4 && favs.length > 0) {
+    const favPool = favs.filter((f) => f.url !== curUrl);
+    if (favPool.length) {
+      picked = favPool[Math.floor(Math.random() * favPool.length)];
+      usedFav = true;
+      step = 0;
+    }
+  }
+
+  if (!picked) {
+    if (!queue.length) {
+      queue = (await refillQueue(env, kindKey, true)) || [];
+      queue = queue.filter((q) => q && q.url && q.url !== curUrl && !blacklistSet.has(q.url));
+    }
+    if (queue.length) {
+      picked = queue.shift();
+      step += 1;
+    }
+  }
+
+  if (!picked || !picked.url) return;
+  const now = Date.now();
+  const stmts = [
+    env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind(cfg.urlKey, picked.url, now),
+    env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind(cfg.themeKey, picked.theme || '', now),
+    env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind(cfg.queueKey, JSON.stringify(queue), now),
+    env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind(cfg.stepKey, String(step), now),
+  ];
+
+  if (!usedFav) {
+    const nextSeen = [picked.url, ...seen.filter((u) => u !== picked.url)].slice(0, 300);
+    stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('wp_seen', JSON.stringify(nextSeen), now));
+  }
+  if (curUrl && curUrl !== picked.url && !blacklistSet.has(curUrl)) {
+    const nextHist = [curUrl, ...hist.filter((u) => u !== curUrl && u !== picked.url && !blacklistSet.has(u))].slice(0, WALLPAPER_HISTORY_LIMIT);
+    stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind(cfg.histKey, JSON.stringify(nextHist), now));
+  }
+  await env.DB.batch(stmts);
+
+  if (queue.length <= 2) {
+    const refillPromise = refillQueue(env, kindKey, false).catch(() => {});
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(refillPromise);
+    }
+  }
+}
+
+async function refreshWallpapers(env, ctx) {
   if (refreshInFlight) return refreshInFlight;
   refreshInFlight = (async () => {
     await ensureSchema(env);
-    const [curPc, curMobile, rawThemes, rawCats, pcHist, mobileHist, weights, blacklist] = await Promise.all([
-      getSetting(env, 'bg_pc'),
-      getSetting(env, 'bg_mobile'),
-      getSetting(env, 'wp_themes'),
-      getSetting(env, 'wp_categories'),
-      getHistory(env, 'bg_pc_history'),
-      getHistory(env, 'bg_mobile_history'),
-      getJsonObject(env, 'wp_theme_weights'),
-      getHistory(env, 'wp_blacklist'),
-    ]);
-    const themes = parseThemesList(rawThemes);
-    const categories = ['010', '100', '110', '111'].includes(rawCats) ? rawCats : '010';
-    const blacklistSet = new Set(blacklist);
-    const now = Date.now();
-
-    const pcExclude = new Set([curPc, ...pcHist, ...blacklist].filter(Boolean));
-    const mobExclude = new Set([curMobile, ...mobileHist, ...blacklist].filter(Boolean));
-    const pcPick = await pickBest({ categories, purity: '100', ratios: '16x9,16x10' }, themes, weights, '3840x2160', '2560x1440', 1200 * 1024, 5 * 1024 * 1024, 8 * 1024 * 1024, pcExclude, blacklistSet);
-    const mobPick = await pickBest({ categories, purity: '100', ratios: '9x16,10x16' }, themes, weights, '1440x2560', '1080x1920', 600 * 1024, 2560 * 1024, 4 * 1024 * 1024, mobExclude, blacklistSet);
-
-    let pcUrl = pcPick ? pcPick.url : null;
-    let pcTheme = pcPick ? pcPick.theme : '';
-    let mobileUrl = mobPick ? mobPick.url : null;
-    let mobTheme = mobPick ? mobPick.theme : '';
-
-    if (!pcUrl && !curPc && pcHist.length) pcUrl = pcHist.find((u) => !blacklistSet.has(u)) || pcHist[0];
-    if (!mobileUrl && !curMobile && mobileHist.length) mobileUrl = mobileHist.find((u) => !blacklistSet.has(u)) || mobileHist[0];
-
-    const stmts = [];
-    if (pcUrl) {
-      if (curPc && curPc !== pcUrl && !blacklistSet.has(curPc)) {
-        const nextPcHist = [curPc, ...pcHist.filter((u) => u !== curPc && u !== pcUrl && !blacklistSet.has(u))].slice(0, WALLPAPER_HISTORY_LIMIT);
-        stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('bg_pc_history', JSON.stringify(nextPcHist), now));
-      }
-      stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('bg_pc', pcUrl, now));
-      stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('bg_pc_theme', pcTheme, now));
-    }
-    if (mobileUrl) {
-      if (curMobile && curMobile !== mobileUrl && !blacklistSet.has(curMobile)) {
-        const nextMobileHist = [curMobile, ...mobileHist.filter((u) => u !== curMobile && u !== mobileUrl && !blacklistSet.has(u))].slice(0, WALLPAPER_HISTORY_LIMIT);
-        stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('bg_mobile_history', JSON.stringify(nextMobileHist), now));
-      }
-      stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('bg_mobile', mobileUrl, now));
-      stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('bg_mobile_theme', mobTheme, now));
-    }
-    if (stmts.length) await env.DB.batch(stmts);
+    await advanceWallpaperKind(env, 'pc', ctx);
+    await advanceWallpaperKind(env, 'mobile', ctx);
   })().finally(() => {
     refreshInFlight = null;
   });
@@ -448,7 +570,7 @@ async function refreshWallpapers(env) {
 
 export default {
   async scheduled(_event, env, ctx) {
-    ctx.waitUntil(refreshWallpapers(env));
+    ctx.waitUntil(refreshWallpapers(env, ctx));
   },
 
   async fetch(request, env, ctx) {
@@ -491,10 +613,10 @@ export default {
 
       let row = await env.DB.prepare('SELECT value, updated_at FROM settings WHERE key = ?').bind(kind).first();
       if (!row || !row.value) {
-        await refreshWallpapers(env);
+        await refreshWallpapers(env, ctx);
         row = await env.DB.prepare('SELECT value, updated_at FROM settings WHERE key = ?').bind(kind).first();
       } else if (Date.now() - Number(row.updated_at || 0) > WALLPAPER_TTL_MS) {
-        ctx.waitUntil(refreshWallpapers(env));
+        ctx.waitUntil(refreshWallpapers(env, ctx));
       }
       let target = row && row.value;
       if (!target) return new Response('No wallpaper available', { status: 502 });
@@ -512,7 +634,7 @@ export default {
 
       let imgRes = await fetch(target, { headers: { 'User-Agent': 'Mozilla/5.0 anime-nav-cf/1.0' } });
       if (!imgRes.ok) {
-        await refreshWallpapers(env);
+        await refreshWallpapers(env, ctx);
         row = await env.DB.prepare('SELECT value, updated_at FROM settings WHERE key = ?').bind(kind).first();
         target = row && row.value;
         if (target) {
@@ -678,21 +800,22 @@ export default {
       }
 
       if (path === '/api/panel/wallpaper/refresh') {
-        await refreshWallpapers(env);
+        await refreshWallpapers(env, ctx);
         return ok();
       }
 
       if (path === '/api/panel/wallpaper/feedback') {
         const action = String(body.action || '');
         if (action !== 'like' && action !== 'dislike') return fail('无效的反馈类型');
-        const isMobile = body.type === 'mobile';
-        const urlKey = isMobile ? 'bg_mobile' : 'bg_pc';
-        const themeKey = isMobile ? 'bg_mobile_theme' : 'bg_pc_theme';
-        const [curUrl, curTheme, weights, blacklist] = await Promise.all([
-          getSetting(env, urlKey),
-          getSetting(env, themeKey),
+        const kindKey = body.type === 'mobile' ? 'mobile' : 'pc';
+        const cfg = WP_KIND_CFG[kindKey];
+        const [curUrl, curTheme, weights, blacklist, favs, queue] = await Promise.all([
+          getSetting(env, cfg.urlKey),
+          getSetting(env, cfg.themeKey),
           getJsonObject(env, 'wp_theme_weights'),
           getHistory(env, 'wp_blacklist'),
+          getJsonArray(env, cfg.favKey),
+          getJsonArray(env, cfg.queueKey),
         ]);
         const now = Date.now();
         const stmts = [];
@@ -703,13 +826,25 @@ export default {
           weights[curTheme] = newWeight;
           stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('wp_theme_weights', JSON.stringify(weights), now));
         }
+        if (action === 'like' && curUrl) {
+          const nextFavs = [{ url: curUrl, theme: curTheme || '' }, ...favs.filter((f) => f && f.url !== curUrl)].slice(0, 100);
+          stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind(cfg.favKey, JSON.stringify(nextFavs), now));
+          if (blacklist.includes(curUrl)) {
+            const nextBl = blacklist.filter((u) => u !== curUrl);
+            stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('wp_blacklist', JSON.stringify(nextBl), now));
+          }
+        }
         if (action === 'dislike' && curUrl) {
           const nextBl = [curUrl, ...blacklist.filter((u) => u !== curUrl)].slice(0, 500);
+          const nextFavs = favs.filter((f) => f && f.url !== curUrl);
+          const nextQueue = queue.filter((q) => q && q.url !== curUrl && (!curTheme || q.theme !== curTheme));
           stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('wp_blacklist', JSON.stringify(nextBl), now));
+          stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind(cfg.favKey, JSON.stringify(nextFavs), now));
+          stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind(cfg.queueKey, JSON.stringify(nextQueue), now));
         }
         if (stmts.length) await env.DB.batch(stmts);
         if (action === 'dislike') {
-          await refreshWallpapers(env);
+          await advanceWallpaperKind(env, kindKey, ctx);
         }
         return ok({ action, theme: curTheme, weight: newWeight, refreshed: action === 'dislike' });
       }
@@ -771,7 +906,7 @@ export default {
           env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('wp_custom_mobile', customMobile, now),
         ]);
         if (body.refreshNow && !customPc && !customMobile) {
-          await refreshWallpapers(env);
+          await refreshWallpapers(env, ctx);
         }
         return ok();
       }
