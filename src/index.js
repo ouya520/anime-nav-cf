@@ -17,19 +17,30 @@ const DEFAULT_ANIME_THEMES = [
 ];
 
 const CURRENT_SCHEMA_VERSION = 1;
-const SCHEMA_MIGRATIONS = [
-  // Future incremental migrations: { version: 2, statements: ['ALTER TABLE ...'] }
-];
+const SCHEMA_MIGRATIONS = [];
 
 let schemaReady = false;
 let refreshInFlight = null;
 const WALLPAPER_TTL_MS = 3600 * 1000;
 const WALLPAPER_HISTORY_LIMIT = 10;
+const LOGIN_FAIL_WINDOW_MS = 10 * 60 * 1000;
+const LOGIN_MAX_FAILS = 8;
+const loginFailures = new Map();
+
+const SEC_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+};
+
+function withSecHeaders(extra = {}) {
+  return { ...SEC_HEADERS, ...extra };
+}
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8' },
+    headers: withSecHeaders({ 'Content-Type': 'application/json; charset=utf-8' }),
   });
 }
 
@@ -39,6 +50,35 @@ function ok(data = null) {
 
 function fail(msg, code = 1, status = 200) {
   return json({ code, msg, data: null }, status);
+}
+
+function getClientIp(request) {
+  return request.headers.get('CF-Connecting-IP') || request.headers.get('X-Real-IP') || 'unknown';
+}
+
+function checkLoginRateLimit(ip) {
+  const now = Date.now();
+  const rec = loginFailures.get(ip);
+  if (!rec) return false;
+  if (now - rec.firstAt > LOGIN_FAIL_WINDOW_MS) {
+    loginFailures.delete(ip);
+    return false;
+  }
+  return rec.count >= LOGIN_MAX_FAILS;
+}
+
+function recordLoginFailure(ip) {
+  const now = Date.now();
+  const rec = loginFailures.get(ip);
+  if (!rec || now - rec.firstAt > LOGIN_FAIL_WINDOW_MS) {
+    loginFailures.set(ip, { count: 1, firstAt: now });
+  } else {
+    rec.count += 1;
+  }
+}
+
+function clearLoginFailure(ip) {
+  loginFailures.delete(ip);
 }
 
 async function ensureSchema(env) {
@@ -85,9 +125,7 @@ async function ensureSchema(env) {
   for (const mig of SCHEMA_MIGRATIONS) {
     if (mig.version > curVer) {
       for (const sql of mig.statements) {
-        try {
-          await env.DB.prepare(sql).run();
-        } catch (_) {}
+        try { await env.DB.prepare(sql).run(); } catch (_) {}
       }
       await env.DB.prepare(
         'INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at'
@@ -117,21 +155,50 @@ async function getSetting(env, key) {
   return row ? row.value : '';
 }
 
-async function setSetting(env, key, value, now = Date.now()) {
-  await env.DB.prepare(
-    'INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at'
-  ).bind(key, String(value), now).run();
+async function getSettingsBatch(env, keys) {
+  if (!keys.length) return {};
+  const placeholders = keys.map(() => '?').join(',');
+  const { results } = await env.DB.prepare(
+    `SELECT key, value, updated_at FROM settings WHERE key IN (${placeholders})`
+  ).bind(...keys).all();
+  const map = {};
+  for (const r of (results || [])) {
+    map[r.key] = { value: r.value, updated_at: r.updated_at };
+  }
+  return map;
 }
 
-async function getHistory(env, histKey) {
-  const raw = await getSetting(env, histKey);
+function parseJsonArr(raw) {
   if (!raw) return [];
   try {
-    const arr = JSON.parse(raw);
-    return Array.isArray(arr) ? arr.filter((u) => typeof u === 'string' && u) : [];
+    const a = JSON.parse(raw);
+    return Array.isArray(a) ? a : [];
   } catch (_) {
     return [];
   }
+}
+
+function parseJsonObj(raw) {
+  if (!raw) return {};
+  try {
+    const o = JSON.parse(raw);
+    return o && typeof o === 'object' && !Array.isArray(o) ? o : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function normalizeHistEntry(item) {
+  if (!item) return null;
+  if (typeof item === 'string') return { url: item, theme: '' };
+  if (typeof item === 'object' && item.url) return { url: String(item.url), theme: String(item.theme || '') };
+  return null;
+}
+
+function upsertStmt(env, key, value, now = Date.now()) {
+  return env.DB.prepare(
+    'INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at'
+  ).bind(key, String(value), now);
 }
 
 async function hashPassword(password) {
@@ -229,14 +296,20 @@ function formatItem(row) {
 function isValidPublicDomain(domain) {
   if (!domain || domain.length > 253) return false;
   const d = domain.toLowerCase();
-  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(d)) {
-    return false;
-  }
+  if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(d)) return false;
   if (/^\d+\.\d+\.\d+\.\d+$/.test(d)) return false;
-  if (d === 'localhost' || d.endsWith('.local') || d.endsWith('.internal') || d.endsWith('.lan') || d.endsWith('.arpa') || d.endsWith('.home')) {
+  if (d === 'localhost' || d.endsWith('.local') || d.endsWith('.internal') || d.endsWith('.lan') || d.endsWith('.arpa') || d.endsWith('.home')) return false;
+  return true;
+}
+
+function isValidPublicHttpUrl(rawUrl) {
+  if (!/^https?:\/\//i.test(rawUrl)) return false;
+  try {
+    const u = new URL(rawUrl);
+    return isValidPublicDomain(u.hostname);
+  } catch (_) {
     return false;
   }
-  return true;
 }
 
 function isTinyPng(buf) {
@@ -251,7 +324,7 @@ function isTinyPng(buf) {
 async function handleFaviconProxy(request, url, ctx) {
   const rawDomain = (url.searchParams.get('domain') || '').trim().toLowerCase();
   if (!isValidPublicDomain(rawDomain)) {
-    return new Response('Invalid domain', { status: 400 });
+    return new Response('Invalid domain', { status: 400, headers: SEC_HEADERS });
   }
 
   const cache = caches.default;
@@ -270,6 +343,7 @@ async function handleFaviconProxy(request, url, ctx) {
       const res = await fetch(src.url, {
         headers: { 'User-Agent': 'Mozilla/5.0 anime-nav-cf/1.0' },
         redirect: 'follow',
+        signal: AbortSignal.timeout(4000),
       });
       if (!res.ok) continue;
       const ctype = (res.headers.get('Content-Type') || '').toLowerCase();
@@ -280,10 +354,10 @@ async function handleFaviconProxy(request, url, ctx) {
 
       const out = new Response(buf, {
         status: 200,
-        headers: {
+        headers: withSecHeaders({
           'Content-Type': ctype && ctype.includes('image') ? ctype : 'image/x-icon',
           'Cache-Control': 'public, max-age=604800',
-        },
+        }),
       });
       ctx.waitUntil(cache.put(cacheKey, out.clone()));
       return out;
@@ -292,7 +366,7 @@ async function handleFaviconProxy(request, url, ctx) {
 
   const notFound = new Response('Favicon not found', {
     status: 404,
-    headers: { 'Cache-Control': 'public, max-age=3600' },
+    headers: withSecHeaders({ 'Cache-Control': 'public, max-age=3600' }),
   });
   ctx.waitUntil(cache.put(cacheKey, notFound.clone()));
   return notFound;
@@ -300,26 +374,8 @@ async function handleFaviconProxy(request, url, ctx) {
 
 function parseThemesList(raw) {
   if (!raw || !raw.trim()) return DEFAULT_ANIME_THEMES;
-  const list = raw
-    .split(/[\n,，]+/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .slice(0, 30);
+  const list = raw.split(/[\n,，]+/).map((s) => s.trim()).filter(Boolean).slice(0, 30);
   return list.length ? list : DEFAULT_ANIME_THEMES;
-}
-
-function isSharpWallpaper(it, minBytes, maxBytes) {
-  if (!it || !it.path) return false;
-  const size = Number(it.file_size || 0);
-  if (size < minBytes || (maxBytes && size > maxBytes)) return false;
-  if ((it.file_type || '').toLowerCase() === 'image/png') return true;
-  const w = Number(it.dimension_x || 0);
-  const h = Number(it.dimension_y || 0);
-  if (w > 0 && h > 0) {
-    const mp = (w * h) / 1000000;
-    if (size / mp < 260 * 1024) return false;
-  }
-  return true;
 }
 
 function shuffleArr(arr) {
@@ -345,73 +401,6 @@ function pickWeightedTheme(themes, weights) {
   return entries[0].theme;
 }
 
-async function getJsonObject(env, key) {
-  const raw = await getSetting(env, key);
-  if (!raw) return {};
-  try {
-    const obj = JSON.parse(raw);
-    return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : {};
-  } catch (_) {
-    return {};
-  }
-}
-
-async function getJsonArray(env, key) {
-  const raw = await getSetting(env, key);
-  if (!raw) return [];
-  try {
-    const arr = JSON.parse(raw);
-    return Array.isArray(arr) ? arr : [];
-  } catch (_) {
-    return [];
-  }
-}
-
-async function fetchWallhavenBatch(params, themes, weights, minBytes, maxBytes, seenSet, blacklistSet) {
-  const randTheme = pickWeightedTheme(themes, weights);
-  const useToplist = Math.random() < 0.45;
-  for (const theme of [randTheme, null]) {
-    const maxPage = theme ? (useToplist ? 2 : 4) : (useToplist ? 4 : 8);
-    const page = String(1 + Math.floor(Math.random() * maxPage));
-    const q = new URLSearchParams({
-      ...params,
-      sorting: useToplist ? 'toplist' : 'favorites',
-      order: 'desc',
-      page,
-    });
-    if (useToplist) q.set('topRange', '1y');
-    if (theme) q.set('q', theme);
-    try {
-      const res = await fetch(`https://wallhaven.cc/api/v1/search?${q.toString()}`, {
-        headers: { 'User-Agent': 'Mozilla/5.0 anime-nav-cf/1.0' },
-      });
-      if (!res.ok) continue;
-      const body = await res.json();
-      const items = Array.isArray(body.data) ? body.data : [];
-      const valid = items.filter((it) => isSharpWallpaper(it, minBytes, maxBytes) && !(blacklistSet && blacklistSet.has(it.path)));
-      if (valid.length) {
-        valid.sort((a, b) => (b.favorites || 0) - (a.favorites || 0));
-        const topHalf = valid.slice(0, Math.max(1, Math.ceil(valid.length / 2)));
-        const unseen = seenSet && seenSet.size ? topHalf.filter((it) => !seenSet.has(it.path)) : topHalf;
-        const basePool = unseen.length ? unseen : topHalf;
-        const pngs = shuffleArr(basePool.filter((it) => (it.file_type || '').toLowerCase() === 'image/png'));
-        const others = shuffleArr(basePool.filter((it) => (it.file_type || '').toLowerCase() !== 'image/png'));
-        const combined = [...pngs, ...others].slice(0, 10);
-        return combined.map((it) => ({ url: it.path, theme: theme || '' }));
-      }
-    } catch (_) {}
-  }
-  return [];
-}
-
-async function fetchBestBatch(baseParams, themes, weights, primaryAtleast, fallbackAtleast, minBytes, maxBytes, relaxMaxBytes, seenSet, blacklistSet) {
-  let batch = await fetchWallhavenBatch({ ...baseParams, atleast: primaryAtleast }, themes, weights, minBytes, maxBytes, seenSet, blacklistSet);
-  if (batch.length) return batch;
-  batch = await fetchWallhavenBatch({ ...baseParams, atleast: fallbackAtleast }, themes, weights, minBytes, maxBytes, seenSet, blacklistSet);
-  if (batch.length) return batch;
-  return fetchWallhavenBatch({ ...baseParams, atleast: fallbackAtleast }, themes, weights, minBytes, relaxMaxBytes, seenSet, blacklistSet);
-}
-
 const WP_KIND_CFG = {
   pc: {
     urlKey: 'bg_pc',
@@ -419,13 +408,21 @@ const WP_KIND_CFG = {
     histKey: 'bg_pc_history',
     queueKey: 'wp_queue_pc',
     favKey: 'wp_favorites_pc',
+    seenKey: 'wp_seen_pc',
     stepKey: 'wp_step_pc',
+    refillKey: 'wp_refill_until_pc',
+    customKey: 'wp_custom_pc',
+    atleast: '1920x1080',
     ratios: '16x9,16x10',
-    primary: '3840x2160',
-    fallback: '2560x1440',
-    minBytes: 1200 * 1024,
-    maxBytes: 5 * 1024 * 1024,
-    relaxMaxBytes: 8 * 1024 * 1024,
+    minAspect: 1.45,
+    maxAspect: 2.15,
+    tiers: [
+      { minMp: 8.0, minKbps: 160, minSize: 0, maxSize: 5 * 1024 * 1024 },
+      { minMp: 8.0, minKbps: 160, minSize: 5 * 1024 * 1024, maxSize: 8 * 1024 * 1024 },
+      { minMp: 3.5, minKbps: 220, minSize: 0, maxSize: 5 * 1024 * 1024 },
+      { minMp: 3.5, minKbps: 220, minSize: 5 * 1024 * 1024, maxSize: 8 * 1024 * 1024 },
+      { minMp: 2.0, minKbps: 260, minSize: 0, maxSize: 5 * 1024 * 1024 },
+    ],
   },
   mobile: {
     urlKey: 'bg_mobile',
@@ -433,81 +430,209 @@ const WP_KIND_CFG = {
     histKey: 'bg_mobile_history',
     queueKey: 'wp_queue_mobile',
     favKey: 'wp_favorites_mobile',
+    seenKey: 'wp_seen_mobile',
     stepKey: 'wp_step_mobile',
-    ratios: '9x16,10x16',
-    primary: '1440x2560',
-    fallback: '1080x1920',
-    minBytes: 600 * 1024,
-    maxBytes: 2560 * 1024,
-    relaxMaxBytes: 4 * 1024 * 1024,
+    refillKey: 'wp_refill_until_mobile',
+    customKey: 'wp_custom_mobile',
+    atleast: '1080x1920',
+    ratios: '9x16,9x18,10x16',
+    minAspect: 0.42,
+    maxAspect: 0.68,
+    tiers: [
+      { minMp: 3.5, minKbps: 180, minSize: 0, maxSize: 2560 * 1024 },
+      { minMp: 3.5, minKbps: 180, minSize: 2560 * 1024, maxSize: 4608 * 1024 },
+      { minMp: 2.0, minKbps: 240, minSize: 0, maxSize: 2560 * 1024 },
+    ],
   },
 };
+
+function selectBucketedBatch(items, cfg, themeLabel, seenSet, blacklistSet) {
+  const picked = [];
+  const used = new Set();
+
+  for (const tier of cfg.tiers) {
+    if (picked.length >= 10) break;
+    const bucket = [];
+    for (const it of items) {
+      if (!it || !it.path || used.has(it.path)) continue;
+      if (blacklistSet && blacklistSet.has(it.path)) continue;
+      const w = Number(it.dimension_x || 0);
+      const h = Number(it.dimension_y || 0);
+      const size = Number(it.file_size || 0);
+      if (!w || !h || !size) continue;
+      const aspect = w / h;
+      if (aspect < cfg.minAspect || aspect > cfg.maxAspect) continue;
+      const mp = (w * h) / 1000000;
+      if (mp < tier.minMp) continue;
+      if (size < tier.minSize || size > tier.maxSize) continue;
+      const isPng = (it.file_type || '').toLowerCase() === 'image/png';
+      if (!isPng && size / mp < tier.minKbps * 1024) continue;
+      bucket.push(it);
+    }
+    if (!bucket.length) continue;
+    bucket.sort((a, b) => (b.favorites || 0) - (a.favorites || 0));
+    const topHalf = bucket.slice(0, Math.max(1, Math.ceil(bucket.length / 2)));
+    const unseen = seenSet && seenSet.size ? topHalf.filter((it) => !seenSet.has(it.path)) : topHalf;
+    const pool = shuffleArr(unseen.length ? unseen : topHalf);
+    for (const it of pool) {
+      if (picked.length >= 10) break;
+      used.add(it.path);
+      picked.push({ url: it.path, theme: themeLabel || '' });
+    }
+  }
+  return picked;
+}
+
+async function fetchWallhavenTiered(cfg, categories, themes, weights, seenArr, seenSet, blacklistSet) {
+  const randTheme = pickWeightedTheme(themes, weights);
+  const useToplist = Math.random() < 0.45;
+  let lastWarning = '';
+  let hitRateLimit = false;
+
+  for (const theme of [randTheme, null]) {
+    const cap = theme ? (useToplist ? 2 : 4) : (useToplist ? 4 : 8);
+    const maxPage = Math.min(cap, Math.max(1, 1 + Math.floor(seenArr.length / 40)));
+    const page = String(1 + Math.floor(Math.random() * maxPage));
+    const q = new URLSearchParams({
+      categories,
+      purity: '100',
+      atleast: cfg.atleast,
+      ratios: cfg.ratios,
+      sorting: useToplist ? 'toplist' : 'favorites',
+      order: 'desc',
+      page,
+    });
+    if (useToplist) q.set('topRange', '1y');
+    if (theme) q.set('q', theme);
+
+    try {
+      const res = await fetch(`https://wallhaven.cc/api/v1/search?${q.toString()}`, {
+        headers: { 'User-Agent': 'Mozilla/5.0 anime-nav-cf/1.0' },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (res.status === 429 || res.status === 403) {
+        hitRateLimit = true;
+        lastWarning = `Wallhaven HTTP ${res.status}`;
+        break;
+      }
+      if (!res.ok) {
+        lastWarning = `Wallhaven HTTP ${res.status}`;
+        continue;
+      }
+      const body = await res.json();
+      const items = Array.isArray(body.data) ? body.data : [];
+      if (!items.length) {
+        lastWarning = 'Wallhaven 返回空页';
+        continue;
+      }
+      const batch = selectBucketedBatch(items, cfg, theme || '', seenSet, blacklistSet);
+      if (batch.length) {
+        return { batch, warning: '', rateLimited: false };
+      }
+      lastWarning = '本页未匹配高清晰度壁纸';
+    } catch (err) {
+      lastWarning = err && err.name === 'TimeoutError' ? 'Wallhaven 请求超时' : 'Wallhaven 网络异常';
+    }
+  }
+  return { batch: [], warning: lastWarning, rateLimited: hitRateLimit };
+}
 
 async function refillQueue(env, kindKey, force = false) {
   const cfg = WP_KIND_CFG[kindKey];
   const now = Date.now();
-  if (!force) {
-    const until = Number(await getSetting(env, 'wp_refill_until') || 0);
-    if (now < until) return null;
-  }
-  await setSetting(env, 'wp_refill_until', String(now + 30000), now);
-
-  const [curUrl, rawThemes, rawCats, weights, blacklist, seen, existingQueue] = await Promise.all([
-    getSetting(env, cfg.urlKey),
-    getSetting(env, 'wp_themes'),
-    getSetting(env, 'wp_categories'),
-    getJsonObject(env, 'wp_theme_weights'),
-    getHistory(env, 'wp_blacklist'),
-    getHistory(env, 'wp_seen'),
-    getJsonArray(env, cfg.queueKey),
+  const batchMap = await getSettingsBatch(env, [
+    'wp_rate_limit_until',
+    cfg.refillKey,
+    cfg.urlKey,
+    'wp_themes',
+    'wp_categories',
+    'wp_theme_weights',
+    'wp_blacklist',
+    cfg.seenKey,
+    cfg.queueKey,
   ]);
-  const themes = parseThemesList(rawThemes);
-  const categories = ['010', '100', '110', '111'].includes(rawCats) ? rawCats : '010';
-  const blacklistSet = new Set(blacklist);
-  const seenSet = new Set([curUrl, ...seen, ...existingQueue.map((q) => q && q.url)].filter(Boolean));
 
-  const freshBatch = await fetchBestBatch(
-    { categories, purity: '100', ratios: cfg.ratios },
-    themes,
-    weights,
-    cfg.primary,
-    cfg.fallback,
-    cfg.minBytes,
-    cfg.maxBytes,
-    cfg.relaxMaxBytes,
-    seenSet,
-    blacklistSet
-  );
-  if (!freshBatch.length) return existingQueue;
+  const curUrl = batchMap[cfg.urlKey]?.value || '';
+  const rateUntil = Number(batchMap.wp_rate_limit_until?.value || 0);
+  if (curUrl && now < rateUntil) {
+    return { queue: parseJsonArr(batchMap[cfg.queueKey]?.value), warning: 'Wallhaven 限流冷却中，已切换历史缓存图', rateLimited: true };
+  }
+  if (!force) {
+    const refillUntil = Number(batchMap[cfg.refillKey]?.value || 0);
+    if (now < refillUntil) {
+      return { queue: parseJsonArr(batchMap[cfg.queueKey]?.value), warning: '', rateLimited: false };
+    }
+  }
+
+  await env.DB.batch([upsertStmt(env, cfg.refillKey, String(now + 30000), now)]);
+
+  const themes = parseThemesList(batchMap.wp_themes?.value || '');
+  const rawCats = batchMap.wp_categories?.value || '010';
+  const categories = ['010', '100', '110', '111'].includes(rawCats) ? rawCats : '010';
+  const weights = parseJsonObj(batchMap.wp_theme_weights?.value);
+  const blacklist = parseJsonArr(batchMap.wp_blacklist?.value);
+  const seenArr = parseJsonArr(batchMap[cfg.seenKey]?.value);
+  const existingQueue = parseJsonArr(batchMap[cfg.queueKey]?.value);
+  const blacklistSet = new Set(blacklist);
+  const seenSet = new Set([curUrl, ...seenArr, ...existingQueue.map((q) => q && q.url)].filter(Boolean));
+
+  const res = await fetchWallhavenTiered(cfg, categories, themes, weights, seenArr, seenSet, blacklistSet);
+  const endNow = Date.now();
+
+  if (res.rateLimited) {
+    if (curUrl) {
+      await env.DB.batch([
+        upsertStmt(env, 'wp_rate_limit_until', String(endNow + 60000), endNow),
+        upsertStmt(env, 'wp_refill_until_pc', String(endNow + 60000), endNow),
+        upsertStmt(env, 'wp_refill_until_mobile', String(endNow + 60000), endNow),
+      ]);
+    }
+    return { queue: existingQueue, warning: res.warning, rateLimited: true };
+  }
+
+  if (!res.batch.length) {
+    // Clear 30s lock on timeout / empty page so next attempt can retry
+    await env.DB.batch([upsertStmt(env, cfg.refillKey, '0', endNow)]);
+    return { queue: existingQueue, warning: res.warning, rateLimited: false };
+  }
 
   const map = new Map();
-  for (const item of [...existingQueue, ...freshBatch]) {
+  for (const item of [...existingQueue, ...res.batch]) {
     if (item && item.url && item.url !== curUrl && !blacklistSet.has(item.url) && !map.has(item.url)) {
       map.set(item.url, { url: item.url, theme: item.theme || '' });
     }
   }
   const merged = shuffleArr(Array.from(map.values())).slice(0, 15);
-  await setSetting(env, cfg.queueKey, JSON.stringify(merged), Date.now());
-  return merged;
+  await env.DB.batch([upsertStmt(env, cfg.queueKey, JSON.stringify(merged), endNow)]);
+  return { queue: merged, warning: '', rateLimited: false };
 }
 
 async function advanceWallpaperKind(env, kindKey, ctx) {
   const cfg = WP_KIND_CFG[kindKey];
-  const [curUrl, hist, queueRaw, favsRaw, seen, blacklist, stepRaw] = await Promise.all([
-    getSetting(env, cfg.urlKey),
-    getHistory(env, cfg.histKey),
-    getJsonArray(env, cfg.queueKey),
-    getJsonArray(env, cfg.favKey),
-    getHistory(env, 'wp_seen'),
-    getHistory(env, 'wp_blacklist'),
-    getSetting(env, cfg.stepKey),
+  const map = await getSettingsBatch(env, [
+    cfg.urlKey,
+    cfg.themeKey,
+    cfg.histKey,
+    cfg.queueKey,
+    cfg.favKey,
+    cfg.seenKey,
+    cfg.stepKey,
+    'wp_blacklist',
   ]);
+
+  const curUrl = map[cfg.urlKey]?.value || '';
+  const curTheme = map[cfg.themeKey]?.value || '';
+  const hist = parseJsonArr(map[cfg.histKey]?.value).map(normalizeHistEntry).filter(Boolean);
+  const blacklist = parseJsonArr(map.wp_blacklist?.value);
   const blacklistSet = new Set(blacklist);
-  let queue = queueRaw.filter((q) => q && q.url && q.url !== curUrl && !blacklistSet.has(q.url));
-  const favs = favsRaw.filter((f) => f && f.url && !blacklistSet.has(f.url));
-  let step = Number(stepRaw || 0);
+  let queue = parseJsonArr(map[cfg.queueKey]?.value).filter((q) => q && q.url && q.url !== curUrl && !blacklistSet.has(q.url));
+  const favs = parseJsonArr(map[cfg.favKey]?.value).filter((f) => f && f.url && !blacklistSet.has(f.url));
+  const seen = parseJsonArr(map[cfg.seenKey]?.value);
+  let step = Number(map[cfg.stepKey]?.value || 0);
+
   let picked = null;
   let usedFav = false;
+  let warning = '';
 
   if (step >= 4 && favs.length > 0) {
     const favPool = favs.filter((f) => f.url !== curUrl);
@@ -520,8 +645,9 @@ async function advanceWallpaperKind(env, kindKey, ctx) {
 
   if (!picked) {
     if (!queue.length) {
-      queue = (await refillQueue(env, kindKey, true)) || [];
-      queue = queue.filter((q) => q && q.url && q.url !== curUrl && !blacklistSet.has(q.url));
+      const refilled = await refillQueue(env, kindKey, true);
+      if (refilled.warning) warning = refilled.warning;
+      queue = (refilled.queue || []).filter((q) => q && q.url && q.url !== curUrl && !blacklistSet.has(q.url));
     }
     if (queue.length) {
       picked = queue.shift();
@@ -529,22 +655,39 @@ async function advanceWallpaperKind(env, kindKey, ctx) {
     }
   }
 
-  if (!picked || !picked.url) return;
+  // Fallback when upstream failed / rate-limited: random from recent 15 wp_seen_* -> favs -> hist (prevents A<->B loop)
+  if (!picked) {
+    const recentSeen = seen.slice(0, 15).filter((u) => u && u !== curUrl && !blacklistSet.has(u));
+    if (recentSeen.length) {
+      picked = { url: recentSeen[Math.floor(Math.random() * recentSeen.length)], theme: '' };
+    } else {
+      const fbFav = favs.filter((f) => f.url !== curUrl);
+      if (fbFav.length) {
+        picked = fbFav[Math.floor(Math.random() * fbFav.length)];
+        usedFav = true;
+      } else {
+        const fbHist = hist.filter((h) => h.url !== curUrl && !blacklistSet.has(h.url));
+        if (fbHist.length) picked = fbHist[Math.floor(Math.random() * fbHist.length)];
+      }
+    }
+  }
+
+  if (!picked || !picked.url) return { warning: warning || '暂无可用壁纸' };
   const now = Date.now();
   const stmts = [
-    env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind(cfg.urlKey, picked.url, now),
-    env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind(cfg.themeKey, picked.theme || '', now),
-    env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind(cfg.queueKey, JSON.stringify(queue), now),
-    env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind(cfg.stepKey, String(step), now),
+    upsertStmt(env, cfg.urlKey, picked.url, now),
+    upsertStmt(env, cfg.themeKey, picked.theme || '', now),
+    upsertStmt(env, cfg.queueKey, JSON.stringify(queue), now),
+    upsertStmt(env, cfg.stepKey, String(step), now),
   ];
 
   if (!usedFav) {
-    const nextSeen = [picked.url, ...seen.filter((u) => u !== picked.url)].slice(0, 300);
-    stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('wp_seen', JSON.stringify(nextSeen), now));
+    const nextSeen = [picked.url, ...seen.filter((u) => u !== picked.url)].slice(0, 250);
+    stmts.push(upsertStmt(env, cfg.seenKey, JSON.stringify(nextSeen), now));
   }
   if (curUrl && curUrl !== picked.url && !blacklistSet.has(curUrl)) {
-    const nextHist = [curUrl, ...hist.filter((u) => u !== curUrl && u !== picked.url && !blacklistSet.has(u))].slice(0, WALLPAPER_HISTORY_LIMIT);
-    stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind(cfg.histKey, JSON.stringify(nextHist), now));
+    const nextHist = [{ url: curUrl, theme: curTheme }, ...hist.filter((h) => h.url !== curUrl && h.url !== picked.url && !blacklistSet.has(h.url))].slice(0, WALLPAPER_HISTORY_LIMIT);
+    stmts.push(upsertStmt(env, cfg.histKey, JSON.stringify(nextHist), now));
   }
   await env.DB.batch(stmts);
 
@@ -554,6 +697,20 @@ async function advanceWallpaperKind(env, kindKey, ctx) {
       ctx.waitUntil(refillPromise);
     }
   }
+  return { warning };
+}
+
+async function purgeDeadWallpaperUrl(env, kindKey, deadUrl) {
+  const cfg = WP_KIND_CFG[kindKey];
+  const map = await getSettingsBatch(env, [cfg.favKey, cfg.seenKey, cfg.histKey, cfg.queueKey]);
+  const now = Date.now();
+  const stmts = [
+    upsertStmt(env, cfg.favKey, JSON.stringify(parseJsonArr(map[cfg.favKey]?.value).filter((f) => f && f.url !== deadUrl)), now),
+    upsertStmt(env, cfg.seenKey, JSON.stringify(parseJsonArr(map[cfg.seenKey]?.value).filter((u) => u !== deadUrl)), now),
+    upsertStmt(env, cfg.histKey, JSON.stringify(parseJsonArr(map[cfg.histKey]?.value).map(normalizeHistEntry).filter((h) => h && h.url !== deadUrl)), now),
+    upsertStmt(env, cfg.queueKey, JSON.stringify(parseJsonArr(map[cfg.queueKey]?.value).filter((q) => q && q.url !== deadUrl)), now),
+  ];
+  await env.DB.batch(stmts);
 }
 
 async function refreshWallpapers(env, ctx) {
@@ -568,17 +725,55 @@ async function refreshWallpapers(env, ctx) {
   return refreshInFlight;
 }
 
-async function getLikedFlags(env) {
-  const [curPc, curMobile, favPc, favMobile] = await Promise.all([
-    getSetting(env, 'bg_pc'),
-    getSetting(env, 'bg_mobile'),
-    getJsonArray(env, 'wp_favorites_pc'),
-    getJsonArray(env, 'wp_favorites_mobile'),
+async function getWallpaperMeta(env) {
+  const map = await getSettingsBatch(env, [
+    'bg_pc',
+    'bg_mobile',
+    'wp_custom_pc',
+    'wp_custom_mobile',
+    'wp_favorites_pc',
+    'wp_favorites_mobile',
   ]);
+  const curPc = map.bg_pc?.value || '';
+  const curMobile = map.bg_mobile?.value || '';
+  const customPc = map.wp_custom_pc?.value || '';
+  const customMobile = map.wp_custom_mobile?.value || '';
+  const favPc = parseJsonArr(map.wp_favorites_pc?.value);
+  const favMobile = parseJsonArr(map.wp_favorites_mobile?.value);
   return {
     likedPc: Boolean(curPc && favPc.some((f) => f && f.url === curPc)),
     likedMobile: Boolean(curMobile && favMobile.some((f) => f && f.url === curMobile)),
+    directUrlPc: customPc || curPc || '',
+    directUrlMobile: customMobile || curMobile || '',
   };
+}
+
+async function fetchUpstreamImageCached(targetUrl, ctx) {
+  const cache = caches.default;
+  const cacheKey = new Request(`https://wallpaper-cache.internal/${encodeURIComponent(targetUrl)}`, { method: 'GET' });
+  const cached = await cache.match(cacheKey);
+  if (cached) return { ok: true, status: 200, res: cached };
+
+  const imgRes = await fetch(targetUrl, {
+    headers: { 'User-Agent': 'Mozilla/5.0 anime-nav-cf/1.0' },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!imgRes.ok) {
+    return { ok: false, status: imgRes.status, res: imgRes };
+  }
+  const ctype = imgRes.headers.get('Content-Type') || 'image/jpeg';
+  const buf = await imgRes.arrayBuffer();
+  const cacheable = new Response(buf, {
+    status: 200,
+    headers: {
+      'Content-Type': ctype,
+      'Cache-Control': 'public, max-age=604800',
+    },
+  });
+  if (ctx && typeof ctx.waitUntil === 'function') {
+    ctx.waitUntil(cache.put(cacheKey, cacheable.clone()));
+  }
+  return { ok: true, status: 200, res: new Response(buf, { status: 200, headers: { 'Content-Type': ctype } }) };
 }
 
 export default {
@@ -590,77 +785,91 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
 
+    if (path === '/robots.txt') {
+      return new Response('User-agent: *\nDisallow: /\n', {
+        status: 200,
+        headers: withSecHeaders({ 'Content-Type': 'text/plain; charset=utf-8' }),
+      });
+    }
+
     if (path === '/api/favicon') {
       return handleFaviconProxy(request, url, ctx);
     }
 
     if (path === '/api/config') {
       await ensureSchema(env);
-      const [initialized, likedFlags] = await Promise.all([isInitialized(env), getLikedFlags(env)]);
-      return ok({ brandName: env.BRAND_NAME || 'AnimeNav', initialized, ...likedFlags });
+      const [initialized, meta] = await Promise.all([isInitialized(env), getWallpaperMeta(env)]);
+      return ok({ brandName: env.BRAND_NAME || 'AnimeNav', initialized, ...meta });
     }
 
     if (path === '/api/wallpaper') {
       await ensureSchema(env);
-      const isMobile = url.searchParams.get('type') === 'mobile';
-      const kind = isMobile ? 'bg_mobile' : 'bg_pc';
-      const customKey = isMobile ? 'wp_custom_mobile' : 'wp_custom_pc';
+      const kindKey = url.searchParams.get('type') === 'mobile' ? 'mobile' : 'pc';
+      const cfg = WP_KIND_CFG[kindKey];
+      const map = await getSettingsBatch(env, [cfg.urlKey, cfg.customKey]);
 
-      const customRow = await env.DB.prepare('SELECT value, updated_at FROM settings WHERE key = ?').bind(customKey).first();
-      if (customRow && customRow.value && /^https?:\/\//i.test(customRow.value)) {
-        const etag = `"custom-${kind}-${customRow.updated_at || 0}"`;
+      const customRow = map[cfg.customKey];
+      if (customRow && customRow.value && isValidPublicHttpUrl(customRow.value)) {
+        const etag = `"custom-${kindKey}-${customRow.updated_at || 0}"`;
         if (request.headers.get('If-None-Match') === etag) {
-          return new Response(null, { status: 304, headers: { 'ETag': etag, 'Cache-Control': 'no-cache, no-transform' } });
+          return new Response(null, { status: 304, headers: withSecHeaders({ ETag: etag, 'Cache-Control': 'no-cache, no-transform' }) });
         }
-        const customRes = await fetch(customRow.value, { headers: { 'User-Agent': 'Mozilla/5.0 anime-nav-cf/1.0' } });
-        if (customRes.ok) {
-          return new Response(customRes.body, {
-            headers: {
-              'Content-Type': customRes.headers.get('Content-Type') || 'image/jpeg',
-              'ETag': etag,
-              'Cache-Control': 'no-cache, no-transform',
-            },
-          });
-        }
+        try {
+          const fetched = await fetchUpstreamImageCached(customRow.value, ctx);
+          if (fetched.ok) {
+            return new Response(fetched.res.body, {
+              headers: withSecHeaders({
+                'Content-Type': fetched.res.headers.get('Content-Type') || 'image/jpeg',
+                ETag: etag,
+                'Cache-Control': 'no-cache, no-transform',
+              }),
+            });
+          }
+        } catch (_) {}
       }
 
-      let row = await env.DB.prepare('SELECT value, updated_at FROM settings WHERE key = ?').bind(kind).first();
+      let row = map[cfg.urlKey];
       if (!row || !row.value) {
-        await refreshWallpapers(env, ctx);
-        row = await env.DB.prepare('SELECT value, updated_at FROM settings WHERE key = ?').bind(kind).first();
+        await advanceWallpaperKind(env, kindKey, ctx);
+        const reloaded = await getSettingsBatch(env, [cfg.urlKey]);
+        row = reloaded[cfg.urlKey];
       } else if (Date.now() - Number(row.updated_at || 0) > WALLPAPER_TTL_MS) {
-        ctx.waitUntil(refreshWallpapers(env, ctx));
+        ctx.waitUntil(advanceWallpaperKind(env, kindKey, ctx).catch(() => {}));
       }
-      let target = row && row.value;
-      if (!target) return new Response('No wallpaper available', { status: 502 });
 
-      const etag = `"${kind}-${row.updated_at || 0}"`;
+      let target = row && row.value;
+      if (!target) return new Response('No wallpaper available', { status: 502, headers: SEC_HEADERS });
+
+      const etag = `"${kindKey}-${row.updated_at || 0}"`;
       if (request.headers.get('If-None-Match') === etag) {
         return new Response(null, {
           status: 304,
-          headers: {
-            'ETag': etag,
-            'Cache-Control': 'no-cache, no-transform',
-          },
+          headers: withSecHeaders({ ETag: etag, 'Cache-Control': 'no-cache, no-transform' }),
         });
       }
 
-      let imgRes = await fetch(target, { headers: { 'User-Agent': 'Mozilla/5.0 anime-nav-cf/1.0' } });
-      if (!imgRes.ok) {
-        await refreshWallpapers(env, ctx);
-        row = await env.DB.prepare('SELECT value, updated_at FROM settings WHERE key = ?').bind(kind).first();
+      let fetched = await fetchUpstreamImageCached(target, ctx).catch(() => ({ ok: false, status: 502 }));
+      if (!fetched.ok && (fetched.status === 404 || fetched.status === 410)) {
+        await purgeDeadWallpaperUrl(env, kindKey, target);
+        await advanceWallpaperKind(env, kindKey, ctx);
+        const reloaded = await getSettingsBatch(env, [cfg.urlKey]);
+        row = reloaded[cfg.urlKey];
         target = row && row.value;
         if (target) {
-          imgRes = await fetch(target, { headers: { 'User-Agent': 'Mozilla/5.0 anime-nav-cf/1.0' } });
+          fetched = await fetchUpstreamImageCached(target, ctx).catch(() => ({ ok: false, status: 502 }));
         }
       }
-      if (!imgRes.ok) return new Response('Failed to load wallpaper', { status: 502 });
-      return new Response(imgRes.body, {
-        headers: {
-          'Content-Type': imgRes.headers.get('Content-Type') || 'image/jpeg',
-          'ETag': `"${kind}-${(row && row.updated_at) || 0}"`,
+
+      if (!fetched.ok) {
+        const outStatus = fetched.status === 429 ? 429 : 502;
+        return new Response('Failed to load wallpaper', { status: outStatus, headers: SEC_HEADERS });
+      }
+      return new Response(fetched.res.body, {
+        headers: withSecHeaders({
+          'Content-Type': fetched.res.headers.get('Content-Type') || 'image/jpeg',
+          ETag: `"${kindKey}-${(row && row.updated_at) || 0}"`,
           'Cache-Control': 'no-cache, no-transform',
-        },
+        }),
       });
     }
 
@@ -685,7 +894,7 @@ export default {
 
       const jwtSecret = b64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
       await env.DB.batch([
-        env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('admin_user', username, now),
+        upsertStmt(env, 'admin_user', username, now),
         env.DB.prepare('INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES (?, ?, ?)').bind('jwt_secret', jwtSecret, now),
       ]);
 
@@ -696,6 +905,10 @@ export default {
 
     if (path === '/api/login' && request.method === 'POST') {
       await ensureSchema(env);
+      const ip = getClientIp(request);
+      if (checkLoginRateLimit(ip)) {
+        return fail('登录失败次数过多，请 10 分钟后再试', 429, 429);
+      }
       const body = await request.json().catch(() => ({}));
       const inputUser = String(body.username || '').trim();
       const inputPass = String(body.password || '');
@@ -703,22 +916,25 @@ export default {
       if (env.ADMIN_PASSWORD) {
         const expectedUser = env.ADMIN_USERNAME || 'admin';
         if (inputUser !== expectedUser || inputPass !== env.ADMIN_PASSWORD) {
+          recordLoginFailure(ip);
           return fail('账号或密码错误', 1002);
         }
+        clearLoginFailure(ip);
         const secret = await getSigningSecret(env);
         const token = await signToken({ sub: expectedUser, exp: Date.now() + 30 * 86400 * 1000 }, secret);
         return ok({ token, username: expectedUser });
       }
 
-      const [savedUser, savedPass] = await Promise.all([
-        getSetting(env, 'admin_user'),
-        getSetting(env, 'admin_pass'),
-      ]);
+      const map = await getSettingsBatch(env, ['admin_user', 'admin_pass']);
+      const savedPass = map.admin_pass?.value || '';
       if (!savedPass) return fail('请先初始化管理员账号', 1003);
-      const expectedUser = savedUser || env.ADMIN_USERNAME || 'admin';
+      const expectedUser = map.admin_user?.value || env.ADMIN_USERNAME || 'admin';
       const passOk = inputUser === expectedUser && await verifyPassword(inputPass, savedPass);
-      if (!passOk) return fail('账号或密码错误', 1002);
-
+      if (!passOk) {
+        recordLoginFailure(ip);
+        return fail('账号或密码错误', 1002);
+      }
+      clearLoginFailure(ip);
       const secret = await getSigningSecret(env);
       const token = await signToken({ sub: expectedUser, exp: Date.now() + 30 * 86400 * 1000 }, secret);
       return ok({ token, username: expectedUser });
@@ -740,12 +956,26 @@ export default {
         if (!title) return fail('分组名称不能为空');
         const icon = String(body.icon || 'material-symbols:folder-outline');
         const sort = Number(body.sort || 1);
-        if (body.id) {
-          await env.DB.prepare('UPDATE groups SET title=?, icon=?, sort=? WHERE id=?').bind(title, icon, sort, body.id).run();
-          return ok({ id: body.id, title, icon, sort });
+        try {
+          if (body.id) {
+            await env.DB.prepare('UPDATE groups SET title=?, icon=?, sort=? WHERE id=?').bind(title, icon, sort, body.id).run();
+            return ok({ id: body.id, title, icon, sort });
+          }
+          const res = await env.DB.prepare('INSERT INTO groups (title, icon, sort, created_at) VALUES (?, ?, ?, ?)').bind(title, icon, sort, Date.now()).run();
+          return ok({ id: res.meta.last_row_id, title, icon, sort });
+        } catch (err) {
+          if (String(err && err.message).includes('UNIQUE')) {
+            return fail('分组名称已存在，请换一个名称');
+          }
+          throw err;
         }
-        const res = await env.DB.prepare('INSERT INTO groups (title, icon, sort, created_at) VALUES (?, ?, ?, ?)').bind(title, icon, sort, Date.now()).run();
-        return ok({ id: res.meta.last_row_id, title, icon, sort });
+      }
+
+      if (path === '/api/panel/itemIconGroup/reorder') {
+        const ids = Array.isArray(body.ids) ? body.ids.map(Number).filter(Boolean) : [];
+        if (!ids.length) return ok();
+        await env.DB.batch(ids.map((id, idx) => env.DB.prepare('UPDATE groups SET sort=? WHERE id=?').bind(idx + 1, id)));
+        return ok();
       }
 
       if (path === '/api/panel/itemIconGroup/deletes') {
@@ -761,9 +991,7 @@ export default {
           env.DB.prepare('SELECT id, group_id, title, url, icon_type, icon_src, icon_text, icon_bg, open_method, sort FROM items ORDER BY sort ASC, id ASC'),
         ]);
         const map = new Map();
-        for (const g of gRes.results) {
-          map.set(g.id, { ...g, itemInfos: [] });
-        }
+        for (const g of gRes.results) map.set(g.id, { ...g, itemInfos: [] });
         for (const it of iRes.results) {
           if (map.has(it.group_id)) map.get(it.group_id).itemInfos.push(formatItem(it));
         }
@@ -775,6 +1003,7 @@ export default {
         const title = String(body.title || '').trim();
         const itemUrl = String(body.url || '').trim();
         if (!gid || !title || !itemUrl) return fail('缺少必填字段');
+        if (!/^https?:\/\//i.test(itemUrl)) return fail('网址必须以 http:// 或 https:// 开头');
         const ic = body.icon || {};
         const iconType = Number(ic.itemType || 2);
         const iconSrc = String(ic.src || '');
@@ -813,8 +1042,32 @@ export default {
       }
 
       if (path === '/api/panel/wallpaper/refresh') {
-        await refreshWallpapers(env, ctx);
-        return ok(await getLikedFlags(env));
+        const kindKey = body.type === 'mobile' ? 'mobile' : 'pc';
+        const customUrl = await getSetting(env, WP_KIND_CFG[kindKey].customKey);
+        if (customUrl) {
+          return ok({ ...(await getWallpaperMeta(env)), warning: '当前已锁定固定壁纸，请先在设置中清空固定外链' });
+        }
+        const res = await advanceWallpaperKind(env, kindKey, ctx);
+        return ok({ ...(await getWallpaperMeta(env)), warning: res.warning || '' });
+      }
+
+      if (path === '/api/panel/wallpaper/prev') {
+        const kindKey = body.type === 'mobile' ? 'mobile' : 'pc';
+        const cfg = WP_KIND_CFG[kindKey];
+        const map = await getSettingsBatch(env, [cfg.customKey, cfg.histKey]);
+        if (map[cfg.customKey]?.value) {
+          return ok({ switched: false, ...(await getWallpaperMeta(env)), warning: '当前已锁定固定壁纸，请先在设置中清空固定外链' });
+        }
+        const hist = parseJsonArr(map[cfg.histKey]?.value).map(normalizeHistEntry).filter(Boolean);
+        if (!hist.length) return fail('暂无上一张壁纸记录');
+        const prevItem = hist[0];
+        const now = Date.now();
+        await env.DB.batch([
+          upsertStmt(env, cfg.urlKey, prevItem.url, now),
+          upsertStmt(env, cfg.themeKey, prevItem.theme || '', now),
+          upsertStmt(env, cfg.histKey, JSON.stringify(hist.slice(1)), now),
+        ]);
+        return ok({ switched: true, ...(await getWallpaperMeta(env)) });
       }
 
       if (path === '/api/panel/wallpaper/feedback') {
@@ -822,107 +1075,82 @@ export default {
         if (action !== 'like' && action !== 'dislike') return fail('无效的反馈类型');
         const kindKey = body.type === 'mobile' ? 'mobile' : 'pc';
         const cfg = WP_KIND_CFG[kindKey];
-        const [curUrl, curTheme, weights, blacklist, favs, queue] = await Promise.all([
-          getSetting(env, cfg.urlKey),
-          getSetting(env, cfg.themeKey),
-          getJsonObject(env, 'wp_theme_weights'),
-          getHistory(env, 'wp_blacklist'),
-          getJsonArray(env, cfg.favKey),
-          getJsonArray(env, cfg.queueKey),
-        ]);
+        const map = await getSettingsBatch(env, [cfg.customKey, cfg.urlKey, cfg.themeKey, 'wp_theme_weights', 'wp_blacklist', cfg.favKey, cfg.queueKey]);
+        if (map[cfg.customKey]?.value) {
+          return ok({ action, liked: false, ...(await getWallpaperMeta(env)), warning: '当前已锁定固定壁纸，不支持点赞或拉黑' });
+        }
+        const curUrl = map[cfg.urlKey]?.value || '';
+        const curTheme = map[cfg.themeKey]?.value || '';
+        const weights = parseJsonObj(map.wp_theme_weights?.value);
+        const blacklist = parseJsonArr(map.wp_blacklist?.value);
+        const favs = parseJsonArr(map[cfg.favKey]?.value);
+        const queue = parseJsonArr(map[cfg.queueKey]?.value);
         const now = Date.now();
         const stmts = [];
         let newWeight = null;
         let finalAction = action;
         let likedNow = false;
+        let warning = '';
+
         if (action === 'like' && curUrl) {
           const alreadyLiked = favs.some((f) => f && f.url === curUrl);
           if (alreadyLiked) {
             finalAction = 'unlike';
             likedNow = false;
-            const nextFavs = favs.filter((f) => f && f.url !== curUrl);
-            stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind(cfg.favKey, JSON.stringify(nextFavs), now));
+            stmts.push(upsertStmt(env, cfg.favKey, JSON.stringify(favs.filter((f) => f && f.url !== curUrl)), now));
             if (curTheme) {
               const curW = Math.max(1, Math.min(50, Number(weights[curTheme] ?? 10)));
               newWeight = Math.max(1, curW - 6);
               weights[curTheme] = newWeight;
-              stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('wp_theme_weights', JSON.stringify(weights), now));
+              stmts.push(upsertStmt(env, 'wp_theme_weights', JSON.stringify(weights), now));
             }
           } else {
             likedNow = true;
             const nextFavs = [{ url: curUrl, theme: curTheme || '' }, ...favs.filter((f) => f && f.url !== curUrl)].slice(0, 100);
-            stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind(cfg.favKey, JSON.stringify(nextFavs), now));
+            stmts.push(upsertStmt(env, cfg.favKey, JSON.stringify(nextFavs), now));
             if (blacklist.includes(curUrl)) {
-              const nextBl = blacklist.filter((u) => u !== curUrl);
-              stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('wp_blacklist', JSON.stringify(nextBl), now));
+              stmts.push(upsertStmt(env, 'wp_blacklist', JSON.stringify(blacklist.filter((u) => u !== curUrl)), now));
             }
             if (curTheme) {
               const curW = Math.max(1, Math.min(50, Number(weights[curTheme] ?? 10)));
               newWeight = Math.min(50, curW + 6);
               weights[curTheme] = newWeight;
-              stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('wp_theme_weights', JSON.stringify(weights), now));
+              stmts.push(upsertStmt(env, 'wp_theme_weights', JSON.stringify(weights), now));
             }
           }
         }
+
         if (action === 'dislike' && curUrl) {
           const nextBl = [curUrl, ...blacklist.filter((u) => u !== curUrl)].slice(0, 500);
           const nextFavs = favs.filter((f) => f && f.url !== curUrl);
           const nextQueue = queue.filter((q) => q && q.url !== curUrl && (!curTheme || q.theme !== curTheme));
-          stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('wp_blacklist', JSON.stringify(nextBl), now));
-          stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind(cfg.favKey, JSON.stringify(nextFavs), now));
-          stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind(cfg.queueKey, JSON.stringify(nextQueue), now));
+          stmts.push(upsertStmt(env, 'wp_blacklist', JSON.stringify(nextBl), now));
+          stmts.push(upsertStmt(env, cfg.favKey, JSON.stringify(nextFavs), now));
+          stmts.push(upsertStmt(env, cfg.queueKey, JSON.stringify(nextQueue), now));
           if (curTheme) {
             const curW = Math.max(1, Math.min(50, Number(weights[curTheme] ?? 10)));
             newWeight = Math.max(1, curW - 4);
             weights[curTheme] = newWeight;
-            stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('wp_theme_weights', JSON.stringify(weights), now));
+            stmts.push(upsertStmt(env, 'wp_theme_weights', JSON.stringify(weights), now));
           }
         }
+
         if (stmts.length) await env.DB.batch(stmts);
         if (action === 'dislike') {
-          await advanceWallpaperKind(env, kindKey, ctx);
+          const adv = await advanceWallpaperKind(env, kindKey, ctx);
+          if (adv.warning) warning = adv.warning;
         }
-        return ok({ action: finalAction, liked: likedNow, theme: curTheme, weight: newWeight, refreshed: action === 'dislike', ...(await getLikedFlags(env)) });
-      }
-
-      if (path === '/api/panel/wallpaper/prev') {
-        const [pcHist, mobileHist] = await Promise.all([
-          getHistory(env, 'bg_pc_history'),
-          getHistory(env, 'bg_mobile_history'),
-        ]);
-        if (!pcHist.length && !mobileHist.length) {
-          return fail('暂无上一张壁纸记录');
-        }
-        const now = Date.now();
-        const stmts = [];
-        if (pcHist.length) {
-          const prevPc = pcHist[0];
-          const restPc = pcHist.slice(1);
-          stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('bg_pc', prevPc, now));
-          stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('bg_pc_history', JSON.stringify(restPc), now));
-        }
-        if (mobileHist.length) {
-          const prevMob = mobileHist[0];
-          const restMob = mobileHist.slice(1);
-          stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('bg_mobile', prevMob, now));
-          stmts.push(env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('bg_mobile_history', JSON.stringify(restMob), now));
-        }
-        if (stmts.length) await env.DB.batch(stmts);
-        return ok({ switched: true, ...(await getLikedFlags(env)) });
+        return ok({ action: finalAction, liked: likedNow, theme: curTheme, weight: newWeight, refreshed: action === 'dislike', warning, ...(await getWallpaperMeta(env)) });
       }
 
       if (path === '/api/panel/wallpaper/config/get') {
-        const [themes, categories, customPc, customMobile] = await Promise.all([
-          getSetting(env, 'wp_themes'),
-          getSetting(env, 'wp_categories'),
-          getSetting(env, 'wp_custom_pc'),
-          getSetting(env, 'wp_custom_mobile'),
-        ]);
+        const map = await getSettingsBatch(env, ['wp_themes', 'wp_categories', 'wp_custom_pc', 'wp_custom_mobile']);
+        const cat = map.wp_categories?.value || '010';
         return ok({
-          themes: themes || '',
-          categories: ['010', '100', '110', '111'].includes(categories) ? categories : '010',
-          customPc: customPc || '',
-          customMobile: customMobile || '',
+          themes: map.wp_themes?.value || '',
+          categories: ['010', '100', '110', '111'].includes(cat) ? cat : '010',
+          customPc: map.wp_custom_pc?.value || '',
+          customMobile: map.wp_custom_mobile?.value || '',
         });
       }
 
@@ -931,32 +1159,54 @@ export default {
         const categories = ['010', '100', '110', '111'].includes(String(body.categories || '')) ? String(body.categories) : '010';
         const customPc = String(body.customPc || '').trim().slice(0, 500);
         const customMobile = String(body.customMobile || '').trim().slice(0, 500);
-        if (customPc && !/^https?:\/\//i.test(customPc)) return fail('桌面壁纸外链必须以 http:// 或 https:// 开头');
-        if (customMobile && !/^https?:\/\//i.test(customMobile)) return fail('手机壁纸外链必须以 http:// 或 https:// 开头');
+        if (customPc && !isValidPublicHttpUrl(customPc)) return fail('桌面壁纸外链必须为合法的公网 http(s) 链接');
+        if (customMobile && !isValidPublicHttpUrl(customMobile)) return fail('手机壁纸外链必须为合法的公网 http(s) 链接');
 
+        const prev = await getSettingsBatch(env, ['wp_themes', 'wp_categories']);
+        const changedPool = (prev.wp_themes?.value || '') !== themes || (prev.wp_categories?.value || '010') !== categories;
         const now = Date.now();
-        await env.DB.batch([
-          env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('wp_themes', themes, now),
-          env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('wp_categories', categories, now),
-          env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('wp_custom_pc', customPc, now),
-          env.DB.prepare('INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at').bind('wp_custom_mobile', customMobile, now),
-        ]);
-        if (body.refreshNow && !customPc && !customMobile) {
-          await refreshWallpapers(env, ctx);
+        const stmts = [
+          upsertStmt(env, 'wp_themes', themes, now),
+          upsertStmt(env, 'wp_categories', categories, now),
+          upsertStmt(env, 'wp_custom_pc', customPc, now),
+          upsertStmt(env, 'wp_custom_mobile', customMobile, now),
+        ];
+        if (changedPool) {
+          stmts.push(
+            upsertStmt(env, 'wp_queue_pc', '[]', now),
+            upsertStmt(env, 'wp_queue_mobile', '[]', now),
+            upsertStmt(env, 'wp_refill_until_pc', '0', now),
+            upsertStmt(env, 'wp_refill_until_mobile', '0', now),
+          );
         }
-        return ok();
+        await env.DB.batch(stmts);
+        let warning = '';
+        if (body.refreshNow && !customPc && !customMobile) {
+          const kindKey = body.type === 'mobile' ? 'mobile' : 'pc';
+          const adv = await advanceWallpaperKind(env, kindKey, ctx);
+          if (adv.warning) warning = adv.warning;
+        }
+        return ok({ ...(await getWallpaperMeta(env)), warning });
       }
 
       if (path === '/api/panel/import') {
         const groupsIn = Array.isArray(body.groups) ? body.groups : [];
         if (!groupsIn.length) return fail('没有可导入的数据');
         const now = Date.now();
-        const existingGroups = (await env.DB.prepare('SELECT id, title, sort FROM groups').all()).results || [];
+        const [gRes, iRes] = await env.DB.batch([
+          env.DB.prepare('SELECT id, title, sort FROM groups'),
+          env.DB.prepare('SELECT group_id, url, sort FROM items'),
+        ]);
+        const existingGroups = gRes.results || [];
         const groupMap = new Map(existingGroups.map((g) => [g.title, g.id]));
         let nextGroupSort = existingGroups.reduce((m, g) => Math.max(m, Number(g.sort || 0)), 0) + 1;
 
-        const existingItems = (await env.DB.prepare('SELECT group_id, url FROM items').all()).results || [];
+        const existingItems = iRes.results || [];
         const existingKeySet = new Set(existingItems.map((it) => `${it.group_id}|${it.url}`));
+        const groupMaxSort = new Map();
+        for (const it of existingItems) {
+          groupMaxSort.set(it.group_id, Math.max(groupMaxSort.get(it.group_id) || 0, Number(it.sort || 0)));
+        }
 
         let addedGroups = 0;
         let addedItems = 0;
@@ -974,8 +1224,8 @@ export default {
             groupMap.set(gTitle, gid);
             addedGroups++;
           }
+          let nextSort = (groupMaxSort.get(gid) || 0) + 1;
           const itemsIn = Array.isArray(g.items) ? g.items : [];
-          let sortIdx = 1;
           for (const it of itemsIn) {
             const title = String(it.title || '').trim().slice(0, 80);
             const itemUrl = String(it.url || '').trim();
@@ -996,10 +1246,11 @@ export default {
             insertStmts.push(
               env.DB.prepare(
                 'INSERT INTO items (group_id, title, url, icon_type, icon_src, icon_text, icon_bg, open_method, sort, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-              ).bind(gid, title, itemUrl, 2, iconSrc, '', '', 2, sortIdx++, now)
+              ).bind(gid, title, itemUrl, 2, iconSrc, '', '', 2, nextSort++, now)
             );
             addedItems++;
           }
+          groupMaxSort.set(gid, nextSort - 1);
         }
         if (insertStmts.length) {
           await env.DB.batch(insertStmts);
@@ -1010,6 +1261,9 @@ export default {
       return fail('Unknown endpoint', 404, 404);
     }
 
-    return env.ASSETS.fetch(request);
+    const assetRes = await env.ASSETS.fetch(request);
+    const headers = new Headers(assetRes.headers);
+    for (const [k, v] of Object.entries(SEC_HEADERS)) headers.set(k, v);
+    return new Response(assetRes.body, { status: assetRes.status, headers });
   },
 };

@@ -267,6 +267,7 @@
 
     #login-view {
       min-height: 100vh;
+      min-height: 100dvh;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -337,6 +338,7 @@
       width: 100%;
       max-width: 540px;
       max-height: 82vh;
+      max-height: 82dvh;
       display: flex;
       flex-direction: column;
       overflow: hidden;
@@ -624,6 +626,59 @@
     .io-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     .io-status { margin-top: 8px; font-size: 12px; color: #93c5fd; min-height: 16px; }
 
+
+    #toast {
+      position: fixed;
+      right: 16px;
+      bottom: 60px;
+      z-index: 120;
+      max-width: 300px;
+      padding: 9px 14px;
+      border-radius: 10px;
+      background: rgba(15, 23, 42, 0.82);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      color: #f8fafc;
+      font-size: 12.5px;
+      line-height: 1.4;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+      opacity: 0;
+      transform: translateY(8px);
+      pointer-events: none;
+      transition: opacity 0.22s ease, transform 0.22s ease;
+    }
+    #toast.show { opacity: 1; transform: translateY(0); }
+    .empty-guide {
+      grid-column: 1 / -1;
+      margin: 24px auto;
+      padding: 18px 24px;
+      border-radius: 14px;
+      background: rgba(15, 23, 42, 0.34);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      color: rgba(255, 255, 255, 0.92);
+      font-size: 14px;
+      cursor: pointer;
+      text-align: center;
+      text-shadow: 0 1px 4px rgba(0, 0, 0, 0.75);
+      transition: background 0.18s ease, border-color 0.18s ease;
+    }
+    .empty-guide:hover { background: rgba(59, 130, 246, 0.32); border-color: rgba(147, 197, 253, 0.65); }
+    .logout-row { padding-top: 14px; display: flex; justify-content: flex-end; }
+    .logout-btn {
+      padding: 6px 14px;
+      border-radius: 9px;
+      border: 1px solid rgba(248, 113, 113, 0.32);
+      background: rgba(239, 68, 68, 0.14);
+      color: rgba(254, 202, 202, 0.95);
+      font-size: 12px;
+      cursor: pointer;
+      transition: background 0.18s ease, border-color 0.18s ease;
+    }
+    .logout-btn:hover { background: rgba(239, 68, 68, 0.45); border-color: rgba(248, 113, 113, 0.7); color: #ffffff; }
+
     .hidden { display: none !important; }
 
     @media (max-width: 768px) {
@@ -640,7 +695,7 @@
         padding: 0 16px;
       }
       .top-tab { flex: none; font-size: 14px; padding: 10px 2px; }
-      #manage-btn { display: none; }
+      #manage-btn { top: auto; right: auto; left: 16px; bottom: 16px; opacity: 0.62; }
       #search-wrap { margin: 28px auto 32px auto; }
     }
     @media (max-width: 480px) {
@@ -762,9 +817,13 @@
           </div>
           <div id="wp-status" class="io-status"></div>
         </div>
+        <div class="logout-row">
+          <button id="logout-btn" class="logout-btn" type="button">退出登录</button>
+        </div>
       </div>
     </div>
   </div>
+  <div id="toast"></div>
 
   <script>
     const TOKEN_KEY = 'anime_nav_cf_token_v1';
@@ -781,20 +840,49 @@
     let groupsData = [];
 
     function getToken() { return localStorage.getItem(TOKEN_KEY) || ''; }
-    async function api(path, body = {}) {
-      const res = await fetch(path, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', token: getToken() },
-        body: JSON.stringify(body)
-      });
-      const data = await res.json();
-      if (data.code === 1001) {
-        localStorage.removeItem(TOKEN_KEY);
-        showLogin();
-        throw new Error('Unauthorized');
+    let toastTimer = null;
+    function showToast(msg, ms = 3200) {
+      if (!msg) return;
+      const el = document.getElementById('toast');
+      if (!el) return;
+      el.textContent = msg;
+      el.classList.add('show');
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove('show'), ms);
+    }
+
+    function safeUrl(u) {
+      return /^https?:\/\//i.test(String(u || '').trim()) ? String(u).trim() : '#';
+    }
+
+    async function api(path, body = {}, opts = {}) {
+      const ctrl = new AbortController();
+      const timeoutMs = opts.timeoutMs || 15000;
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      const onExtAbort = () => ctrl.abort();
+      if (opts.signal) {
+        if (opts.signal.aborted) ctrl.abort();
+        else opts.signal.addEventListener('abort', onExtAbort, { once: true });
       }
-      if (data.code !== 0) throw new Error(data.msg || 'Request failed');
-      return data.data;
+      try {
+        const res = await fetch(path, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', token: getToken() },
+          body: JSON.stringify(body),
+          signal: ctrl.signal
+        });
+        const data = await res.json();
+        if (data.code === 1001) {
+          localStorage.removeItem(TOKEN_KEY);
+          showLogin();
+          throw new Error('登录已过期，请重新登录');
+        }
+        if (data.code !== 0) throw new Error(data.msg || '请求失败');
+        return data.data;
+      } finally {
+        clearTimeout(timer);
+        if (opts.signal) opts.signal.removeEventListener('abort', onExtAbort);
+      }
     }
 
     let isSetupMode = false;
@@ -876,6 +964,10 @@
         };
         bar.appendChild(el);
       });
+      const activeEl = bar.querySelector('.top-tab.active');
+      if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+        activeEl.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      }
     }
 
     function cleanShortTitle(raw) {
@@ -900,10 +992,18 @@
           items.push(...(g.itemInfos || []));
         }
       }
+      if (!items.length && !groupsData.length) {
+        const guide = document.createElement('div');
+        guide.className = 'empty-guide';
+        guide.textContent = '还没有书签，点此打开设置导入浏览器书签或新建分组';
+        guide.onclick = () => document.getElementById('manage-btn').click();
+        grid.appendChild(guide);
+        return;
+      }
       for (const it of items) {
         const a = document.createElement('a');
         a.className = 'card';
-        a.href = it.url;
+        a.href = safeUrl(it.url);
         a.target = '_blank';
         a.rel = 'noopener';
         a.title = it.title;
@@ -1023,7 +1123,7 @@
       matches.forEach((m, idx) => {
         const a = document.createElement('a');
         a.className = 'sr-item';
-        a.href = m.url;
+        a.href = safeUrl(m.url);
         a.target = '_blank';
         a.rel = 'noopener';
         a.dataset.idx = String(idx);
@@ -1062,7 +1162,7 @@
       } else if (e.key === 'Enter') {
         if (srIndex >= 0 && srMatches[srIndex]) {
           e.preventDefault();
-          window.open(srMatches[srIndex].url, '_blank', 'noopener');
+          window.open(safeUrl(srMatches[srIndex].url), '_blank', 'noopener');
           closeSearchResults();
         } else {
           doSearch();
@@ -1211,13 +1311,7 @@
           const [moved] = groupsData.splice(fromIdx, 1);
           groupsData.splice(toIdx, 0, moved);
           renderGroupModal();
-          for (let i = 0; i < groupsData.length; i++) {
-            const grp = groupsData[i];
-            if (grp.sort !== i + 1) {
-              grp.sort = i + 1;
-              await api('/api/panel/itemIconGroup/edit', { id: grp.id, title: grp.title, sort: grp.sort });
-            }
-          }
+          await api('/api/panel/itemIconGroup/reorder', { ids: groupsData.map((x) => x.id) });
           await loadApp();
           renderGroupModal();
         });
@@ -1242,6 +1336,12 @@
     };
     document.getElementById('modal-close').onclick = () => modal.classList.remove('open');
     modal.addEventListener('click', (e) => { if (e.target === modal) modal.classList.remove('open'); });
+    document.getElementById('logout-btn').onclick = () => {
+      localStorage.removeItem(TOKEN_KEY);
+      modal.classList.remove('open');
+      showLogin();
+      showToast('已退出登录');
+    };
     const addGroupBar = document.getElementById('add-group-bar');
     const newGroupInp = document.getElementById('new-group-title');
     document.getElementById('toggle-add-group').onclick = () => {
@@ -1263,25 +1363,124 @@
       else if (e.key === 'Escape') { newGroupInp.value = ''; addGroupBar.classList.add('hidden'); }
     });
 
-    function preloadAndSwapBg() {
+    const BLANK_GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+    let wpReqSeq = 0;
+    let activeSwapCtrl = null;
+    let activeDirectImg = null;
+    let activeBlobPc = '';
+    let activeBlobMobile = '';
+    let lastSwapClickAt = 0;
+    let activeSwapStartAt = 0;
+
+    function abortDirectImg() {
+      if (activeDirectImg) {
+        activeDirectImg.onload = null;
+        activeDirectImg.onerror = null;
+        activeDirectImg.src = BLANK_GIF;
+        activeDirectImg = null;
+      }
+    }
+
+    function applyBgCss(isMob, cssUrl, newBlobUrl = '') {
+      if (isMob) {
+        const prev = activeBlobMobile;
+        activeBlobMobile = newBlobUrl;
+        document.documentElement.style.setProperty('--bg-url-mobile', `url('${cssUrl}')`);
+        if (prev && prev !== newBlobUrl) setTimeout(() => URL.revokeObjectURL(prev), 500);
+      } else {
+        const prev = activeBlobPc;
+        activeBlobPc = newBlobUrl;
+        document.documentElement.style.setProperty('--bg-url', `url('${cssUrl}')`);
+        if (prev && prev !== newBlobUrl) setTimeout(() => URL.revokeObjectURL(prev), 500);
+      }
+    }
+
+    function loadDirectFallback(directUrl, isMob, reqId) {
       return new Promise((resolve) => {
-        const ts = Date.now();
-        const isMob = window.innerWidth <= 768;
-        const pcUrl = `/api/wallpaper?type=pc&t=${ts}`;
-        const mobUrl = `/api/wallpaper?type=mobile&t=${ts}`;
-        const preload = new Image();
-        const apply = () => {
-          document.documentElement.style.setProperty('--bg-url', `url('${pcUrl}')`);
-          document.documentElement.style.setProperty('--bg-url-mobile', `url('${mobUrl}')`);
-          resolve();
+        if (!directUrl) return resolve(false);
+        abortDirectImg();
+        const img = new Image();
+        activeDirectImg = img;
+        img.referrerPolicy = 'no-referrer';
+        const timer = setTimeout(() => {
+          if (reqId !== wpReqSeq) return;
+          abortDirectImg();
+          resolve(false);
+        }, 15000);
+        img.onload = async () => {
+          clearTimeout(timer);
+          if (reqId !== wpReqSeq) return resolve(false);
+          try { await img.decode(); } catch (_) {}
+          if (reqId !== wpReqSeq) return resolve(false);
+          activeDirectImg = null;
+          applyBgCss(isMob, directUrl, '');
+          resolve(true);
         };
-        preload.onload = apply;
-        preload.onerror = apply;
-        preload.src = isMob ? mobUrl : pcUrl;
+        img.onerror = () => {
+          clearTimeout(timer);
+          if (reqId !== wpReqSeq) return resolve(false);
+          activeDirectImg = null;
+          resolve(false);
+        };
+        img.src = directUrl;
       });
     }
-    function reloadWallpaperBg() {
-      return preloadAndSwapBg();
+
+    async function preloadAndSwapBg(meta = {}, reqId = ++wpReqSeq, signal = null) {
+      const isMob = window.innerWidth <= 768;
+      const type = isMob ? 'mobile' : 'pc';
+      const directUrl = isMob ? (meta.directUrlMobile || '') : (meta.directUrlPc || '');
+      const proxyUrl = `/api/wallpaper?type=${type}&t=${Date.now()}`;
+
+      const imgCtrl = new AbortController();
+      const timer = setTimeout(() => imgCtrl.abort(), 15000);
+      const onExtAbort = () => imgCtrl.abort();
+      if (signal) {
+        if (signal.aborted) imgCtrl.abort();
+        else signal.addEventListener('abort', onExtAbort, { once: true });
+      }
+      try {
+        const r = await fetch(proxyUrl, { signal: imgCtrl.signal, cache: 'no-store' });
+        if (reqId !== wpReqSeq) return false;
+        if (!r.ok) {
+          if ((r.status === 429 || r.status === 502) && directUrl) {
+            const okDirect = await loadDirectFallback(directUrl, isMob, reqId);
+            if (okDirect) return true;
+          }
+          throw new Error(`壁纸加载失败 (HTTP ${r.status})`);
+        }
+        const blob = await r.blob();
+        if (reqId !== wpReqSeq) return false;
+        const blobUrl = URL.createObjectURL(blob);
+        const decImg = new Image();
+        decImg.src = blobUrl;
+        try { await decImg.decode(); } catch (_) {}
+        if (reqId !== wpReqSeq) {
+          URL.revokeObjectURL(blobUrl);
+          return false;
+        }
+        applyBgCss(isMob, blobUrl, blobUrl);
+        return true;
+      } catch (err) {
+        if (reqId !== wpReqSeq) return false;
+        if (directUrl && err && err.name !== 'AbortError') {
+          const okDirect = await loadDirectFallback(directUrl, isMob, reqId);
+          if (okDirect) return true;
+        }
+        if (err && err.name === 'AbortError') {
+          showToast('壁纸加载超时，已保留当前背景');
+          return false;
+        }
+        showToast(err.message || '壁纸加载失败，已保留当前背景');
+        return false;
+      } finally {
+        clearTimeout(timer);
+        if (signal) signal.removeEventListener('abort', onExtAbort);
+      }
+    }
+
+    function reloadWallpaperBg(meta = {}) {
+      return preloadAndSwapBg(meta, ++wpReqSeq, null);
     }
 
     const LIKED_CACHE_KEY = 'anime_nav_wp_liked_v1';
@@ -1313,30 +1512,45 @@
     window.addEventListener('resize', renderLikedBtn);
 
     const wpRefreshBtn = document.getElementById('wp-refresh-btn');
-    wpRefreshBtn.onclick = async () => {
-      if (wpRefreshBtn.classList.contains('spinning')) return;
+    async function runWallpaperSwap(endpoint, extraBody = {}, decoupleApi = false) {
+      const now = Date.now();
+      if (now - lastSwapClickAt < 800) return;
+      if (activeSwapCtrl && now - activeSwapStartAt < 1500) return;
+      lastSwapClickAt = now;
+      activeSwapStartAt = now;
+
+      if (activeSwapCtrl) activeSwapCtrl.abort();
+      abortDirectImg();
+      const ctrl = new AbortController();
+      activeSwapCtrl = ctrl;
+      const reqId = ++wpReqSeq;
       wpRefreshBtn.classList.add('spinning');
       try {
-        const res = await api('/api/panel/wallpaper/refresh');
-        await reloadWallpaperBg();
+        const type = window.innerWidth <= 768 ? 'mobile' : 'pc';
+        const res = await api(endpoint, { type, ...extraBody }, {
+          signal: decoupleApi ? null : ctrl.signal,
+          timeoutMs: 10000,
+        });
+        if (reqId !== wpReqSeq) return;
+        if (res && res.warning) showToast(res.warning);
         syncLikedUI(res);
+        await preloadAndSwapBg(res || {}, reqId, ctrl.signal);
       } catch (err) {
-        alert(err.message || '切换壁纸失败');
+        if (reqId !== wpReqSeq) return;
+        if (err && err.name === 'AbortError') showToast('切图请求超时，请稍后重试');
+        else showToast(err.message || '切换壁纸失败');
       } finally {
-        wpRefreshBtn.classList.remove('spinning');
+        if (reqId === wpReqSeq) {
+          wpRefreshBtn.classList.remove('spinning');
+          if (activeSwapCtrl === ctrl) activeSwapCtrl = null;
+        }
       }
-    };
+    }
+
+    wpRefreshBtn.onclick = () => runWallpaperSwap('/api/panel/wallpaper/refresh');
 
     const wpPrevBtn = document.getElementById('wp-prev-btn');
-    wpPrevBtn.onclick = async () => {
-      try {
-        const res = await api('/api/panel/wallpaper/prev');
-        await reloadWallpaperBg();
-        syncLikedUI(res);
-      } catch (err) {
-        alert(err.message || '暂无上一张壁纸记录');
-      }
-    };
+    wpPrevBtn.onclick = () => runWallpaperSwap('/api/panel/wallpaper/prev');
 
     let likeLockedUntil = 0;
     wpLikeBtn.onclick = async () => {
@@ -1350,29 +1564,22 @@
       else wpLikedState.likedPc = !wpLikedState.likedPc;
       renderLikedBtn();
       try {
-        const res = await api('/api/panel/wallpaper/feedback', { action: 'like', type });
+        const res = await api('/api/panel/wallpaper/feedback', { action: 'like', type }, { timeoutMs: 10000 });
         syncLikedUI(res);
+        if (res && res.warning) showToast(res.warning);
       } catch (err) {
         wpLikedState = prevState;
         renderLikedBtn();
-        alert(err.message || '反馈失败');
+        showToast(err.message || '反馈失败');
       }
     };
 
     const wpDislikeBtn = document.getElementById('wp-dislike-btn');
     wpDislikeBtn.onclick = async () => {
-      if (wpRefreshBtn.classList.contains('spinning')) return;
       wpDislikeBtn.classList.add('disliked');
-      wpRefreshBtn.classList.add('spinning');
       try {
-        const type = window.innerWidth <= 768 ? 'mobile' : 'pc';
-        const res = await api('/api/panel/wallpaper/feedback', { action: 'dislike', type });
-        await reloadWallpaperBg();
-        syncLikedUI(res);
-      } catch (err) {
-        alert(err.message || '切换壁纸失败');
+        await runWallpaperSwap('/api/panel/wallpaper/feedback', { action: 'dislike' }, true);
       } finally {
-        wpRefreshBtn.classList.remove('spinning');
         wpDislikeBtn.classList.remove('disliked');
       }
     };
@@ -1381,14 +1588,17 @@
     async function saveWallpaperConfig(refreshNow) {
       wpStatus.textContent = refreshNow ? '正在保存并拉取新壁纸...' : '正在保存...';
       try {
-        await api('/api/panel/wallpaper/config/save', {
+        const saveRes = await api('/api/panel/wallpaper/config/save', {
           categories: document.getElementById('wp-cat').value,
           themes: document.getElementById('wp-themes').value,
           customPc: document.getElementById('wp-custom-pc').value.trim(),
           customMobile: document.getElementById('wp-custom-mobile').value.trim(),
           refreshNow: Boolean(refreshNow),
+          type: window.innerWidth <= 768 ? 'mobile' : 'pc',
         });
-        reloadWallpaperBg();
+        if (saveRes && saveRes.warning) showToast(saveRes.warning);
+        syncLikedUI(saveRes);
+        await reloadWallpaperBg(saveRes || {});
         wpStatus.textContent = refreshNow ? '已保存并切换壁纸' : '壁纸设置已保存';
       } catch (err) {
         wpStatus.textContent = '保存失败：' + (err.message || '请检查输入');
