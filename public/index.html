@@ -1385,12 +1385,12 @@
       if (isMob) {
         const prev = activeBlobMobile;
         activeBlobMobile = newBlobUrl;
-        document.documentElement.style.setProperty('--bg-url-mobile', `url('${cssUrl}')`);
+        document.documentElement.style.setProperty('--bg-url-mobile', `url(${JSON.stringify(cssUrl)})`);
         if (prev && prev !== newBlobUrl) setTimeout(() => URL.revokeObjectURL(prev), 500);
       } else {
         const prev = activeBlobPc;
         activeBlobPc = newBlobUrl;
-        document.documentElement.style.setProperty('--bg-url', `url('${cssUrl}')`);
+        document.documentElement.style.setProperty('--bg-url', `url(${JSON.stringify(cssUrl)})`);
         if (prev && prev !== newBlobUrl) setTimeout(() => URL.revokeObjectURL(prev), 500);
       }
     }

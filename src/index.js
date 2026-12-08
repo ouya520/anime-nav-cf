@@ -446,12 +446,72 @@ const WP_KIND_CFG = {
   },
 };
 
-function selectBucketedBatch(items, cfg, themeLabel, seenSet, blacklistSet) {
+const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const WP_QUEUE_MAX = 25;
+const WP_QUEUE_REFILL_THRESHOLD = 3;
+const WP_UPSTREAM_TIMEOUT_MS = 5000;
+const WP_REFILL_BUDGET_MS = 9000;
+const WP_PREWARM_TIMEOUT_MS = 8000;
+const WP_WH_429_COOLDOWN_MS = 15 * 60 * 1000;
+const WP_SHORT_COOLDOWN_MS = 2 * 60 * 1000;
+const WP_CF_MAX_CACHE_BYTES = 12 * 1024 * 1024;
+const MOEBOORU_BLACKLIST = new Set([
+  'bikini', 'swimsuit', 'swimsuits', 'underwear', 'lingerie', 'cleavage', 'panties',
+  'bra', 'nude', 'naked', 'ecchi', 'see_through', 'wet_clothes', 'uncensored',
+  'comic', '4koma', 'scan', 'magazine_scan', 'monochrome', 'sketch', 'text',
+  'watermark', 'character_sheet', 'reference_sheet', 'calendar', 'pixel_art',
+  'cropped', 'unfinished', 'cover', 'magazine', 'poster', 'logo', 'doujin_cover',
+  'white_background', 'simple_background', 'transparent_background',
+]);
+
+function isAllowedWallpaperHost(hostname) {
+  const h = String(hostname || '').toLowerCase();
+  if (!h) return false;
+  if (h === 'w.wallhaven.cc' || h === 'th.wallhaven.cc' || h === 'wallhaven.cc') return true;
+  if (h === 'konachan.net' || h.endsWith('.konachan.net')) return true;
+  if (h === 'konachan.com' || h.endsWith('.konachan.com')) return true;
+  if (h === 'yande.re' || h.endsWith('.yande.re')) return true;
+  return false;
+}
+
+function getWallpaperSourceKind(targetUrl) {
+  try {
+    const h = new URL(targetUrl).hostname.toLowerCase();
+    if (h === 'wallhaven.cc' || h.endsWith('.wallhaven.cc')) return 'wh';
+    if (h === 'konachan.net' || h.endsWith('.konachan.net') || h === 'konachan.com' || h.endsWith('.konachan.com')) return 'kn';
+    if (h === 'yande.re' || h.endsWith('.yande.re')) return 'yn';
+  } catch (_) {}
+  return 'other';
+}
+
+function getDynamicReferer(targetUrl) {
+  const kind = getWallpaperSourceKind(targetUrl);
+  if (kind === 'kn') return 'https://konachan.net/';
+  if (kind === 'yn') return 'https://yande.re/';
+  if (kind === 'wh') return 'https://wallhaven.cc/';
+  return '';
+}
+
+function normalizeWallpaperUrl(raw) {
+  let u = String(raw || '').trim();
+  if (!u) return '';
+  if (u.startsWith('//')) u = 'https:' + u;
+  else if (u.startsWith('http://')) u = 'https://' + u.slice(7);
+  try {
+    const parsed = new URL(u);
+    if (parsed.protocol !== 'https:') return '';
+    return parsed.href.replace(/'/g, '%27').replace(/"/g, '%22');
+  } catch (_) {
+    return '';
+  }
+}
+
+function selectBucketedBatch(items, cfg, themeLabel, seenSet, blacklistSet, maxPick = 10) {
   const picked = [];
   const used = new Set();
 
   for (const tier of cfg.tiers) {
-    if (picked.length >= 10) break;
+    if (picked.length >= maxPick) break;
     const bucket = [];
     for (const it of items) {
       if (!it || !it.path || used.has(it.path)) continue;
@@ -470,12 +530,13 @@ function selectBucketedBatch(items, cfg, themeLabel, seenSet, blacklistSet) {
       bucket.push(it);
     }
     if (!bucket.length) continue;
-    bucket.sort((a, b) => (b.favorites || 0) - (a.favorites || 0));
-    const topHalf = bucket.slice(0, Math.max(1, Math.ceil(bucket.length / 2)));
-    const unseen = seenSet && seenSet.size ? topHalf.filter((it) => !seenSet.has(it.path)) : topHalf;
-    const pool = shuffleArr(unseen.length ? unseen : topHalf);
+    const unseen = seenSet && seenSet.size ? bucket.filter((it) => !seenSet.has(it.path)) : bucket;
+    const src = unseen.length ? unseen : bucket;
+    src.sort((a, b) => (b.favorites || 0) - (a.favorites || 0));
+    const topHalf = src.slice(0, Math.max(1, Math.ceil(src.length / 2)));
+    const pool = shuffleArr(topHalf);
     for (const it of pool) {
-      if (picked.length >= 10) break;
+      if (picked.length >= maxPick) break;
       used.add(it.path);
       picked.push({ url: it.path, theme: themeLabel || '' });
     }
@@ -483,13 +544,16 @@ function selectBucketedBatch(items, cfg, themeLabel, seenSet, blacklistSet) {
   return picked;
 }
 
-async function fetchWallhavenTiered(cfg, categories, themes, weights, seenArr, seenSet, blacklistSet) {
+async function fetchWallhavenTiered(cfg, categories, themes, weights, seenArr, seenSet, blacklistSet, deadline) {
   const randTheme = pickWeightedTheme(themes, weights);
   const useToplist = Math.random() < 0.45;
   let lastWarning = '';
   let hitRateLimit = false;
+  let transientFail = false;
 
   for (const theme of [randTheme, null]) {
+    const rem = deadline - Date.now();
+    if (rem < 2000) break;
     const cap = theme ? (useToplist ? 2 : 4) : (useToplist ? 4 : 8);
     const maxPage = Math.min(cap, Math.max(1, 1 + Math.floor(seenArr.length / 40)));
     const page = String(1 + Math.floor(Math.random() * maxPage));
@@ -507,8 +571,8 @@ async function fetchWallhavenTiered(cfg, categories, themes, weights, seenArr, s
 
     try {
       const res = await fetch(`https://wallhaven.cc/api/v1/search?${q.toString()}`, {
-        headers: { 'User-Agent': 'Mozilla/5.0 anime-nav-cf/1.0' },
-        signal: AbortSignal.timeout(8000),
+        headers: { 'User-Agent': BROWSER_UA, Accept: 'application/json' },
+        signal: AbortSignal.timeout(Math.min(WP_UPSTREAM_TIMEOUT_MS, rem)),
       });
       if (res.status === 429 || res.status === 403) {
         hitRateLimit = true;
@@ -516,32 +580,129 @@ async function fetchWallhavenTiered(cfg, categories, themes, weights, seenArr, s
         break;
       }
       if (!res.ok) {
+        transientFail = true;
         lastWarning = `Wallhaven HTTP ${res.status}`;
         continue;
       }
-      const body = await res.json();
-      const items = Array.isArray(body.data) ? body.data : [];
+      const ctype = (res.headers.get('content-type') || '').toLowerCase();
+      if (!ctype.includes('application/json')) {
+        transientFail = true;
+        lastWarning = 'Wallhaven 返回非 JSON 响应';
+        break;
+      }
+      const body = await res.json().catch(() => null);
+      const items = body && Array.isArray(body.data) ? body.data : null;
+      if (!items) {
+        transientFail = true;
+        lastWarning = 'Wallhaven JSON 异常';
+        break;
+      }
       if (!items.length) {
         lastWarning = 'Wallhaven 返回空页';
         continue;
       }
-      const batch = selectBucketedBatch(items, cfg, theme || '', seenSet, blacklistSet);
+      const normalized = items.map((it) => {
+        const normUrl = normalizeWallpaperUrl(it && it.path);
+        return normUrl ? { ...it, path: normUrl } : null;
+      }).filter(Boolean);
+      const batch = selectBucketedBatch(normalized, cfg, theme || '', seenSet, blacklistSet, 10);
       if (batch.length) {
-        return { batch, warning: '', rateLimited: false };
+        return { batch, warning: '', rateLimited: false, transientFail: false };
       }
       lastWarning = '本页未匹配高清晰度壁纸';
     } catch (err) {
+      transientFail = true;
       lastWarning = err && err.name === 'TimeoutError' ? 'Wallhaven 请求超时' : 'Wallhaven 网络异常';
+      break;
     }
   }
-  return { batch: [], warning: lastWarning, rateLimited: hitRateLimit };
+  return { batch: [], warning: lastWarning, rateLimited: hitRateLimit, transientFail };
+}
+
+async function fetchMoebooruTiered(baseUrl, sourceName, cfg, kindKey, categories, seenSet, blacklistSet, deadline) {
+  const tags = kindKey === 'mobile'
+    ? 'rating:safe height:>=1920 width:<=2500 order:score'
+    : (categories === '100'
+      ? 'rating:safe scenery width:>=1920 order:score'
+      : 'rating:safe width:>=1920 order:score');
+  const maxPage = kindKey === 'mobile' ? 8 : 25;
+  const firstPage = 1 + Math.floor(Math.random() * maxPage);
+  const pagesToTry = firstPage > 1 ? [firstPage, 1] : [1];
+  let lastWarning = '';
+
+  for (let idx = 0; idx < pagesToTry.length; idx++) {
+    const rem = deadline - Date.now();
+    if (rem < 2000) break;
+    const page = pagesToTry[idx];
+    const reqUrl = `${baseUrl}/post.json?limit=100&page=${page}&tags=${encodeURIComponent(tags)}`;
+    try {
+      const res = await fetch(reqUrl, {
+        headers: { 'User-Agent': BROWSER_UA, Accept: 'application/json' },
+        signal: AbortSignal.timeout(Math.min(WP_UPSTREAM_TIMEOUT_MS, rem)),
+      });
+      if (!res.ok) {
+        return { batch: [], failed: true, warning: `${sourceName} HTTP ${res.status}` };
+      }
+      const ctype = (res.headers.get('content-type') || '').toLowerCase();
+      if (!ctype.includes('application/json')) {
+        return { batch: [], failed: true, warning: `${sourceName} 返回非 JSON 响应` };
+      }
+      const data = await res.json().catch(() => null);
+      if (!Array.isArray(data)) {
+        return { batch: [], failed: true, warning: `${sourceName} 数据格式异常` };
+      }
+      const mapped = [];
+      for (const post of data) {
+        if (!post || post.status !== 'active' || post.rating !== 's') continue;
+        if (Number(post.score || 0) < 15) continue;
+        const tagTokens = String(post.tags || '').toLowerCase().split(/\s+/).filter(Boolean);
+        let blocked = false;
+        for (const t of tagTokens) {
+          if (MOEBOORU_BLACKLIST.has(t)) { blocked = true; break; }
+        }
+        if (blocked) continue;
+        const chosenUrl = normalizeWallpaperUrl(post.jpeg_url || post.file_url);
+        if (!chosenUrl) continue;
+        let hostOk = false;
+        try { hostOk = isAllowedWallpaperHost(new URL(chosenUrl).hostname); } catch (_) {}
+        if (!hostOk) continue;
+        const size = Number(post.jpeg_file_size) > 0 ? Number(post.jpeg_file_size) : Number(post.file_size || 0);
+        const w = Number(post.jpeg_width || post.width || 0);
+        const h = Number(post.jpeg_height || post.height || 0);
+        if (!w || !h || !size) continue;
+        const fileType = /\.png(\?|$)/i.test(chosenUrl) ? 'image/png' : 'image/jpeg';
+        mapped.push({
+          path: chosenUrl,
+          dimension_x: w,
+          dimension_y: h,
+          file_size: size,
+          file_type: fileType,
+          favorites: Number(post.score || 0),
+        });
+      }
+      const batch = selectBucketedBatch(mapped, cfg, '', seenSet, blacklistSet, 20);
+      if (batch.length) {
+        return { batch, failed: false, warning: '' };
+      }
+      lastWarning = `${sourceName} 本页未匹配高清壁纸`;
+    } catch (err) {
+      return {
+        batch: [],
+        failed: true,
+        warning: err && err.name === 'TimeoutError' ? `${sourceName} 请求超时` : `${sourceName} 网络异常`,
+      };
+    }
+  }
+  return { batch: [], failed: false, warning: lastWarning };
 }
 
 async function refillQueue(env, kindKey, force = false) {
   const cfg = WP_KIND_CFG[kindKey];
   const now = Date.now();
   const batchMap = await getSettingsBatch(env, [
-    'wp_rate_limit_until',
+    'wp_wh_cooldown_until',
+    'wp_kn_cooldown_until',
+    'wp_yn_cooldown_until',
     cfg.refillKey,
     cfg.urlKey,
     'wp_themes',
@@ -553,14 +714,18 @@ async function refillQueue(env, kindKey, force = false) {
   ]);
 
   const curUrl = batchMap[cfg.urlKey]?.value || '';
-  const rateUntil = Number(batchMap.wp_rate_limit_until?.value || 0);
-  if (curUrl && now < rateUntil) {
-    return { queue: parseJsonArr(batchMap[cfg.queueKey]?.value), warning: 'Wallhaven 限流冷却中，已切换历史缓存图', rateLimited: true };
+  const existingQueue = parseJsonArr(batchMap[cfg.queueKey]?.value);
+  const whUntil = Number(batchMap.wp_wh_cooldown_until?.value || 0);
+  const knUntil = Number(batchMap.wp_kn_cooldown_until?.value || 0);
+  const ynUntil = Number(batchMap.wp_yn_cooldown_until?.value || 0);
+
+  if (now < whUntil && now < knUntil && now < ynUntil) {
+    return { queue: existingQueue, warning: '图源均在冷却中，已切换历史缓存图', allCooldown: true };
   }
   if (!force) {
     const refillUntil = Number(batchMap[cfg.refillKey]?.value || 0);
     if (now < refillUntil) {
-      return { queue: parseJsonArr(batchMap[cfg.queueKey]?.value), warning: '', rateLimited: false };
+      return { queue: existingQueue, warning: '', allCooldown: false };
     }
   }
 
@@ -572,42 +737,85 @@ async function refillQueue(env, kindKey, force = false) {
   const weights = parseJsonObj(batchMap.wp_theme_weights?.value);
   const blacklist = parseJsonArr(batchMap.wp_blacklist?.value);
   const seenArr = parseJsonArr(batchMap[cfg.seenKey]?.value);
-  const existingQueue = parseJsonArr(batchMap[cfg.queueKey]?.value);
   const blacklistSet = new Set(blacklist);
   const seenSet = new Set([curUrl, ...seenArr, ...existingQueue.map((q) => q && q.url)].filter(Boolean));
 
-  const res = await fetchWallhavenTiered(cfg, categories, themes, weights, seenArr, seenSet, blacklistSet);
-  const endNow = Date.now();
+  const deadline = now + WP_REFILL_BUDGET_MS;
+  const cooldownStmts = [];
+  let batch = [];
+  let lastWarning = '';
 
-  if (res.rateLimited) {
-    if (curUrl) {
-      await env.DB.batch([
-        upsertStmt(env, 'wp_rate_limit_until', String(endNow + 60000), endNow),
-        upsertStmt(env, 'wp_refill_until_pc', String(endNow + 60000), endNow),
-        upsertStmt(env, 'wp_refill_until_mobile', String(endNow + 60000), endNow),
-      ]);
+  if (now >= whUntil && deadline - Date.now() >= 2000) {
+    const whRes = await fetchWallhavenTiered(cfg, categories, themes, weights, seenArr, seenSet, blacklistSet, deadline);
+    const t = Date.now();
+    if (whRes.batch.length) {
+      batch = whRes.batch;
+    } else {
+      lastWarning = whRes.warning || lastWarning;
+      if (whRes.rateLimited) {
+        cooldownStmts.push(upsertStmt(env, 'wp_wh_cooldown_until', String(t + WP_WH_429_COOLDOWN_MS), t));
+      } else if (whRes.transientFail) {
+        cooldownStmts.push(upsertStmt(env, 'wp_wh_cooldown_until', String(t + WP_SHORT_COOLDOWN_MS), t));
+      }
     }
-    return { queue: existingQueue, warning: res.warning, rateLimited: true };
   }
 
-  if (!res.batch.length) {
-    // Clear 30s lock on timeout / empty page so next attempt can retry
-    await env.DB.batch([upsertStmt(env, cfg.refillKey, '0', endNow)]);
-    return { queue: existingQueue, warning: res.warning, rateLimited: false };
+  if (!batch.length && now >= knUntil && deadline - Date.now() >= 2000) {
+    const knRes = await fetchMoebooruTiered('https://konachan.net', 'Konachan', cfg, kindKey, categories, seenSet, blacklistSet, deadline);
+    const t = Date.now();
+    if (knRes.batch.length) {
+      batch = knRes.batch;
+      lastWarning = '';
+    } else {
+      lastWarning = knRes.warning || lastWarning;
+      if (knRes.failed) {
+        cooldownStmts.push(upsertStmt(env, 'wp_kn_cooldown_until', String(t + WP_SHORT_COOLDOWN_MS), t));
+      }
+    }
+  }
+
+  if (!batch.length && now >= ynUntil && deadline - Date.now() >= 2000) {
+    const ynRes = await fetchMoebooruTiered('https://yande.re', 'Yande.re', cfg, kindKey, categories, seenSet, blacklistSet, deadline);
+    const t = Date.now();
+    if (ynRes.batch.length) {
+      batch = ynRes.batch;
+      lastWarning = '';
+    } else {
+      lastWarning = ynRes.warning || lastWarning;
+      if (ynRes.failed) {
+        cooldownStmts.push(upsertStmt(env, 'wp_yn_cooldown_until', String(t + WP_SHORT_COOLDOWN_MS), t));
+      }
+    }
+  }
+
+  const endNow = Date.now();
+  if (!batch.length) {
+    cooldownStmts.push(upsertStmt(env, cfg.refillKey, '0', endNow));
+    await env.DB.batch(cooldownStmts);
+    return { queue: existingQueue, warning: lastWarning, allCooldown: false };
   }
 
   const map = new Map();
-  for (const item of [...existingQueue, ...res.batch]) {
+  for (const item of [...existingQueue, ...batch]) {
     if (item && item.url && item.url !== curUrl && !blacklistSet.has(item.url) && !map.has(item.url)) {
       map.set(item.url, { url: item.url, theme: item.theme || '' });
     }
   }
-  const merged = shuffleArr(Array.from(map.values())).slice(0, 15);
-  await env.DB.batch([upsertStmt(env, cfg.queueKey, JSON.stringify(merged), endNow)]);
-  return { queue: merged, warning: '', rateLimited: false };
+  const merged = shuffleArr(Array.from(map.values())).slice(0, WP_QUEUE_MAX);
+  cooldownStmts.push(upsertStmt(env, cfg.queueKey, JSON.stringify(merged), endNow));
+  await env.DB.batch(cooldownStmts);
+  return { queue: merged, warning: '', allCooldown: false };
 }
 
-async function advanceWallpaperKind(env, kindKey, ctx) {
+function isUrlInCooldown(targetUrl, cooldownMap, now) {
+  const src = getWallpaperSourceKind(targetUrl);
+  if (src === 'wh') return now < Number(cooldownMap.wp_wh_cooldown_until?.value || 0);
+  if (src === 'kn') return now < Number(cooldownMap.wp_kn_cooldown_until?.value || 0);
+  if (src === 'yn') return now < Number(cooldownMap.wp_yn_cooldown_until?.value || 0);
+  return false;
+}
+
+async function advanceWallpaperKind(env, kindKey, ctx, skipSource = '') {
   const cfg = WP_KIND_CFG[kindKey];
   const map = await getSettingsBatch(env, [
     cfg.urlKey,
@@ -618,6 +826,9 @@ async function advanceWallpaperKind(env, kindKey, ctx) {
     cfg.seenKey,
     cfg.stepKey,
     'wp_blacklist',
+    'wp_wh_cooldown_until',
+    'wp_kn_cooldown_until',
+    'wp_yn_cooldown_until',
   ]);
 
   const curUrl = map[cfg.urlKey]?.value || '';
@@ -625,7 +836,11 @@ async function advanceWallpaperKind(env, kindKey, ctx) {
   const hist = parseJsonArr(map[cfg.histKey]?.value).map(normalizeHistEntry).filter(Boolean);
   const blacklist = parseJsonArr(map.wp_blacklist?.value);
   const blacklistSet = new Set(blacklist);
-  let queue = parseJsonArr(map[cfg.queueKey]?.value).filter((q) => q && q.url && q.url !== curUrl && !blacklistSet.has(q.url));
+  let queue = parseJsonArr(map[cfg.queueKey]?.value).filter((q) => {
+    if (!q || !q.url || q.url === curUrl || blacklistSet.has(q.url)) return false;
+    if (skipSource && getWallpaperSourceKind(q.url) === skipSource) return false;
+    return true;
+  });
   const favs = parseJsonArr(map[cfg.favKey]?.value).filter((f) => f && f.url && !blacklistSet.has(f.url));
   const seen = parseJsonArr(map[cfg.seenKey]?.value);
   let step = Number(map[cfg.stepKey]?.value || 0);
@@ -634,7 +849,7 @@ async function advanceWallpaperKind(env, kindKey, ctx) {
   let usedFav = false;
   let warning = '';
 
-  if (step >= 4 && favs.length > 0) {
+  if (!skipSource && step >= 4 && favs.length > 0) {
     const favPool = favs.filter((f) => f.url !== curUrl);
     if (favPool.length) {
       picked = favPool[Math.floor(Math.random() * favPool.length)];
@@ -647,7 +862,11 @@ async function advanceWallpaperKind(env, kindKey, ctx) {
     if (!queue.length) {
       const refilled = await refillQueue(env, kindKey, true);
       if (refilled.warning) warning = refilled.warning;
-      queue = (refilled.queue || []).filter((q) => q && q.url && q.url !== curUrl && !blacklistSet.has(q.url));
+      queue = (refilled.queue || []).filter((q) => {
+        if (!q || !q.url || q.url === curUrl || blacklistSet.has(q.url)) return false;
+        if (skipSource && getWallpaperSourceKind(q.url) === skipSource) return false;
+        return true;
+      });
     }
     if (queue.length) {
       picked = queue.shift();
@@ -655,18 +874,18 @@ async function advanceWallpaperKind(env, kindKey, ctx) {
     }
   }
 
-  // Fallback when upstream failed / rate-limited: random from recent 15 wp_seen_* -> favs -> hist (prevents A<->B loop)
+  // Fallback when all upstreams failed / cooled down: random from recent 20 wp_seen_* -> favs -> hist
   if (!picked) {
-    const recentSeen = seen.slice(0, 15).filter((u) => u && u !== curUrl && !blacklistSet.has(u));
+    const recentSeen = seen.slice(0, 20).filter((u) => u && u !== curUrl && !blacklistSet.has(u) && (!skipSource || getWallpaperSourceKind(u) !== skipSource));
     if (recentSeen.length) {
       picked = { url: recentSeen[Math.floor(Math.random() * recentSeen.length)], theme: '' };
     } else {
-      const fbFav = favs.filter((f) => f.url !== curUrl);
+      const fbFav = favs.filter((f) => f.url !== curUrl && (!skipSource || getWallpaperSourceKind(f.url) !== skipSource));
       if (fbFav.length) {
         picked = fbFav[Math.floor(Math.random() * fbFav.length)];
         usedFav = true;
       } else {
-        const fbHist = hist.filter((h) => h.url !== curUrl && !blacklistSet.has(h.url));
+        const fbHist = hist.filter((h) => h.url !== curUrl && !blacklistSet.has(h.url) && (!skipSource || getWallpaperSourceKind(h.url) !== skipSource));
         if (fbHist.length) picked = fbHist[Math.floor(Math.random() * fbHist.length)];
       }
     }
@@ -691,24 +910,38 @@ async function advanceWallpaperKind(env, kindKey, ctx) {
   }
   await env.DB.batch(stmts);
 
-  if (queue.length <= 2) {
+  if (queue.length <= WP_QUEUE_REFILL_THRESHOLD) {
     const refillPromise = refillQueue(env, kindKey, false).catch(() => {});
     if (ctx && typeof ctx.waitUntil === 'function') {
       ctx.waitUntil(refillPromise);
     }
   }
+
+  // Silently pre-warm queue[0] into CF 7-day edge cache (skip if its source is in cooldown)
+  if (queue.length > 0 && queue[0] && queue[0].url && ctx && typeof ctx.waitUntil === 'function') {
+    const nextUrl = queue[0].url;
+    if (!isUrlInCooldown(nextUrl, map, now)) {
+      ctx.waitUntil(
+        fetchUpstreamImageCached(nextUrl, ctx, { allowAutoPoolOnly: true, timeoutMs: WP_PREWARM_TIMEOUT_MS }).catch(() => {})
+      );
+    }
+  }
+
   return { warning };
 }
 
 async function purgeDeadWallpaperUrl(env, kindKey, deadUrl) {
   const cfg = WP_KIND_CFG[kindKey];
-  const map = await getSettingsBatch(env, [cfg.favKey, cfg.seenKey, cfg.histKey, cfg.queueKey]);
+  const map = await getSettingsBatch(env, [cfg.favKey, cfg.seenKey, cfg.histKey, cfg.queueKey, 'wp_blacklist']);
   const now = Date.now();
+  const prevBl = parseJsonArr(map.wp_blacklist?.value);
+  const nextBl = [deadUrl, ...prevBl.filter((u) => u !== deadUrl)].slice(0, 500);
   const stmts = [
     upsertStmt(env, cfg.favKey, JSON.stringify(parseJsonArr(map[cfg.favKey]?.value).filter((f) => f && f.url !== deadUrl)), now),
     upsertStmt(env, cfg.seenKey, JSON.stringify(parseJsonArr(map[cfg.seenKey]?.value).filter((u) => u !== deadUrl)), now),
     upsertStmt(env, cfg.histKey, JSON.stringify(parseJsonArr(map[cfg.histKey]?.value).map(normalizeHistEntry).filter((h) => h && h.url !== deadUrl)), now),
     upsertStmt(env, cfg.queueKey, JSON.stringify(parseJsonArr(map[cfg.queueKey]?.value).filter((q) => q && q.url !== deadUrl)), now),
+    upsertStmt(env, 'wp_blacklist', JSON.stringify(nextBl), now),
   ];
   await env.DB.batch(stmts);
 }
@@ -748,21 +981,62 @@ async function getWallpaperMeta(env) {
   };
 }
 
-async function fetchUpstreamImageCached(targetUrl, ctx) {
+async function fetchUpstreamImageCached(targetUrl, ctx, opts = {}) {
+  const { allowAutoPoolOnly = false, timeoutMs = 15000 } = opts;
+  try {
+    const parsed = new URL(targetUrl);
+    if (allowAutoPoolOnly && !isAllowedWallpaperHost(parsed.hostname)) {
+      return { ok: false, status: 403 };
+    }
+    if (!allowAutoPoolOnly && !isValidPublicHttpUrl(targetUrl)) {
+      return { ok: false, status: 403 };
+    }
+  } catch (_) {
+    return { ok: false, status: 400 };
+  }
+
   const cache = caches.default;
   const cacheKey = new Request(`https://wallpaper-cache.internal/${encodeURIComponent(targetUrl)}`, { method: 'GET' });
   const cached = await cache.match(cacheKey);
   if (cached) return { ok: true, status: 200, res: cached };
 
+  const headers = { 'User-Agent': BROWSER_UA };
+  const referer = getDynamicReferer(targetUrl);
+  if (referer) headers.Referer = referer;
+
   const imgRes = await fetch(targetUrl, {
-    headers: { 'User-Agent': 'Mozilla/5.0 anime-nav-cf/1.0' },
-    signal: AbortSignal.timeout(15000),
+    headers,
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!imgRes.ok) {
     return { ok: false, status: imgRes.status, res: imgRes };
   }
-  const ctype = imgRes.headers.get('Content-Type') || 'image/jpeg';
+  // Post-redirect SSRF & host validation
+  if (imgRes.url) {
+    try {
+      const finalHost = new URL(imgRes.url).hostname;
+      if (allowAutoPoolOnly && !isAllowedWallpaperHost(finalHost)) return { ok: false, status: 403 };
+      if (!allowAutoPoolOnly && !isValidPublicHttpUrl(imgRes.url)) return { ok: false, status: 403 };
+    } catch (_) {
+      return { ok: false, status: 502 };
+    }
+  }
+
+  const ctype = (imgRes.headers.get('Content-Type') || '').toLowerCase();
+  if (!ctype.startsWith('image/')) {
+    return { ok: false, status: 502 };
+  }
+
+  const contentLen = Number(imgRes.headers.get('Content-Length') || 0);
+  if (contentLen > WP_CF_MAX_CACHE_BYTES) {
+    // Stream large custom images directly without buffering in Worker memory
+    return { ok: true, status: 200, res: new Response(imgRes.body, { status: 200, headers: { 'Content-Type': ctype } }) };
+  }
+
   const buf = await imgRes.arrayBuffer();
+  if (buf.byteLength < 4096) {
+    return { ok: false, status: 502 };
+  }
   const cacheable = new Response(buf, {
     status: 200,
     headers: {
@@ -784,6 +1058,10 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
+
+    if (path === '/login') {
+      return new Response(null, { status: 302, headers: withSecHeaders({ Location: '/' }) });
+    }
 
     if (path === '/robots.txt') {
       return new Response('User-agent: *\nDisallow: /\n', {
@@ -848,7 +1126,7 @@ export default {
         });
       }
 
-      let fetched = await fetchUpstreamImageCached(target, ctx).catch(() => ({ ok: false, status: 502 }));
+      let fetched = await fetchUpstreamImageCached(target, ctx, { allowAutoPoolOnly: true }).catch(() => ({ ok: false, status: 502 }));
       if (!fetched.ok && (fetched.status === 404 || fetched.status === 410)) {
         await purgeDeadWallpaperUrl(env, kindKey, target);
         await advanceWallpaperKind(env, kindKey, ctx);
@@ -856,7 +1134,17 @@ export default {
         row = reloaded[cfg.urlKey];
         target = row && row.value;
         if (target) {
-          fetched = await fetchUpstreamImageCached(target, ctx).catch(() => ({ ok: false, status: 502 }));
+          fetched = await fetchUpstreamImageCached(target, ctx, { allowAutoPoolOnly: true }).catch(() => ({ ok: false, status: 502 }));
+        }
+      } else if (!fetched.ok && (fetched.status === 429 || fetched.status === 403) && getWallpaperSourceKind(target) === 'wh') {
+        const nowTs = Date.now();
+        await env.DB.batch([upsertStmt(env, 'wp_wh_cooldown_until', String(nowTs + WP_WH_429_COOLDOWN_MS), nowTs)]);
+        await advanceWallpaperKind(env, kindKey, ctx, 'wh');
+        const reloaded = await getSettingsBatch(env, [cfg.urlKey]);
+        row = reloaded[cfg.urlKey];
+        target = row && row.value;
+        if (target) {
+          fetched = await fetchUpstreamImageCached(target, ctx, { allowAutoPoolOnly: true }).catch(() => ({ ok: false, status: 502 }));
         }
       }
 
@@ -1171,6 +1459,7 @@ export default {
           upsertStmt(env, 'wp_custom_pc', customPc, now),
           upsertStmt(env, 'wp_custom_mobile', customMobile, now),
         ];
+
         if (changedPool) {
           stmts.push(
             upsertStmt(env, 'wp_queue_pc', '[]', now),

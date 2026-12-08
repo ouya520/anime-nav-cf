@@ -7,7 +7,7 @@
 ## 功能特性
 
 - **极简透明界面**：默认全透明搜索框（悬停或输入时浮现毛玻璃）、无框微光图标、移动端左右滑动切换分组。
-- **每小时高清日漫壁纸**：通过 Cloudflare Cron 每小时整点自动从 Wallhaven 筛选高于平均收藏数的 4K/2K 热门日漫壁纸，经 Worker 边缘代理输出，冷启动自动首拉。
+- **三源自动容灾高清壁纸**：通过 Cloudflare Cron 每小时自动换图，支持 **Wallhaven → Konachan.net → Yande.re** 三源无缝接管（含独立冷却、9 秒总耗时预算、本地标签去杂图与像素密度防糊）及后台静默预热下一张，彻底免疫共享出口 IP 限流。
 - **真正一键部署**：支持 Cloudflare 自动创建 D1 数据库、首次访问自动建表、直接在网页上设置管理员账号和密码（PBKDF2-SHA256 加盐哈希存入 D1）。
 
 ## 一键部署（推荐）
@@ -59,5 +59,5 @@ BRAND_NAME = "我的动漫导航"
 ## 致谢与代码来源
 
 - **灵感与接口兼容来源**：本项目的交互风格与接口设计参考并兼容开源导航面板 [Sun-Panel](https://github.com/hslr-s/sun-panel)，衷心感谢原作者 [@hslr-s](https://github.com/hslr-s) 的优秀创意与开源贡献。本项目基于其使用体验面向 Cloudflare Workers + D1 无服务器架构进行了独立重写与轻量化定制。
-- **壁纸与基础设施**：感谢 [Wallhaven](https://wallhaven.cc/) 提供的高清动漫壁纸接口，以及 Cloudflare 提供的 Workers 与 D1 免费额度支持。
+- **壁纸与基础设施**：感谢 [Wallhaven](https://wallhaven.cc/)、[Konachan.net](https://konachan.net/) 与 [Yande.re](https://yande.re/) 提供的高清动漫壁纸接口，以及 Cloudflare 提供的 Workers 与 D1 免费额度支持。
 - **开发协助**：特别感谢 **Gemini** 在本项目无服务器架构重构、界面细节打磨与一键部署优化全过程中提供的协助。
