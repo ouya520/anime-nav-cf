@@ -756,7 +756,7 @@
 </head>
 <body>
   <div id="bg-stage" class="bg-layer"></div>
-  <img id="bg-thumb" class="bg-layer" alt="" />
+  <img id="bg-thumb" class="bg-layer" decoding="sync" alt="" />
   <img id="bg-a" class="bg-layer" referrerpolicy="no-referrer" alt="" />
   <img id="bg-b" class="bg-layer" referrerpolicy="no-referrer" alt="" />
   <div id="bg-scrim" class="bg-layer"></div>
@@ -769,7 +769,7 @@
       window.__wpBootCacheHit = false;
       window.__wpBootPromise = null;
       try {
-        var thumb = localStorage.getItem('anime_nav_wp_thumb_v2_' + mode);
+        var thumb = localStorage.getItem('anime_nav_wp_thumb_v3_' + mode);
         if (thumb) {
           var th = document.getElementById('bg-thumb');
           if (th) th.src = thumb;
@@ -1526,26 +1526,46 @@
       window.__wpBootBlobUrl = '';
     }
 
-    const THUMB_KEY_PREFIX = 'anime_nav_wp_thumb_v2_';
+    const THUMB_KEY_PREFIX = 'anime_nav_wp_thumb_v3_';
+    const THUMB_MAX_CHARS = 280000;
 
-    function generateThumbDataUrl(img) {
+    function drawScaledCanvas(img, maxSide) {
+      const iw = img && img.naturalWidth ? img.naturalWidth : 0;
+      const ih = img && img.naturalHeight ? img.naturalHeight : 0;
+      if (!iw || !ih) return null;
+      const scale = Math.min(1, maxSide / Math.max(iw, ih));
+      const w = Math.max(1, Math.round(iw * scale));
+      const h = Math.max(1, Math.round(ih * scale));
+      const cv = document.createElement('canvas');
+      cv.width = w;
+      cv.height = h;
+      const ctx2d = cv.getContext('2d');
+      if (!ctx2d) return null;
+      ctx2d.imageSmoothingEnabled = true;
+      ctx2d.imageSmoothingQuality = 'high';
+      ctx2d.drawImage(img, 0, 0, w, h);
+      return cv;
+    }
+
+    function generateThumbDataUrl(img, isMob, customMaxSide = 0) {
       try {
-        const iw = img && img.naturalWidth ? img.naturalWidth : 0;
-        const ih = img && img.naturalHeight ? img.naturalHeight : 0;
-        if (!iw || !ih) return '';
-        const maxSide = 640;
-        const scale = Math.min(1, maxSide / Math.max(iw, ih));
-        const w = Math.max(1, Math.round(iw * scale));
-        const h = Math.max(1, Math.round(ih * scale));
-        const cv = document.createElement('canvas');
-        cv.width = w;
-        cv.height = h;
-        const ctx2d = cv.getContext('2d');
-        if (!ctx2d) return '';
-        ctx2d.drawImage(img, 0, 0, w, h);
-        const webp = cv.toDataURL('image/webp', 0.78);
-        if (webp && webp.startsWith('data:image/webp')) return webp;
-        return cv.toDataURL('image/jpeg', 0.78);
+        const targetSide = customMaxSide || (isMob ? 1080 : 1440);
+        const cv = drawScaledCanvas(img, targetSide);
+        if (!cv) return '';
+        let webp = cv.toDataURL('image/webp', 0.82);
+        if (webp && webp.startsWith('data:image/webp')) {
+          if (webp.length > THUMB_MAX_CHARS) {
+            webp = cv.toDataURL('image/webp', 0.68);
+          }
+          return webp;
+        }
+        // Safari / non-WebP fallback: cap to 1080px JPEG with 280K safety valve
+        const jpgCv = (!customMaxSide && targetSide > 1080) ? (drawScaledCanvas(img, 1080) || cv) : cv;
+        let jpg = jpgCv.toDataURL('image/jpeg', 0.75);
+        if (jpg && jpg.length > THUMB_MAX_CHARS) {
+          jpg = jpgCv.toDataURL('image/jpeg', 0.62);
+        }
+        return jpg || '';
       } catch (_) {
         return '';
       }
@@ -1555,23 +1575,35 @@
       return String(v || '').trim().replace(/^W\//i, '').replace(/^"|"$/g, '');
     }
 
-    function saveThumbAtomic(mode, thumb) {
+    function saveThumbAtomic(mode, img, isMob) {
       const key = THUMB_KEY_PREFIX + mode;
-      try {
-        if (thumb) {
-          localStorage.setItem(key, thumb);
-          const thEl = document.getElementById('bg-thumb');
-          if (thEl && mode === renderedBgMode) thEl.src = thumb;
-          return true;
-        }
-        localStorage.removeItem(key);
-      } catch (_) {
-        try { localStorage.removeItem(key); } catch (__) {}
+      const thumb = generateThumbDataUrl(img, isMob, 0);
+      if (!thumb) {
+        try { localStorage.removeItem(key); } catch (_) {}
+        return false;
       }
-      return false;
+      try {
+        localStorage.setItem(key, thumb);
+        const thEl = document.getElementById('bg-thumb');
+        if (thEl && mode === renderedBgMode) thEl.src = thumb;
+        return true;
+      } catch (_) {
+        // Quota fallback: retry at 800px before giving up
+        try {
+          const fallbackThumb = generateThumbDataUrl(img, isMob, 800);
+          if (fallbackThumb) {
+            localStorage.setItem(key, fallbackThumb);
+            const thEl = document.getElementById('bg-thumb');
+            if (thEl && mode === renderedBgMode) thEl.src = fallbackThumb;
+            return true;
+          }
+        } catch (__) {}
+        try { localStorage.removeItem(key); } catch (___) {}
+        return false;
+      }
     }
 
-    async function persistWallpaperCache(mode, blob, etag, thumbImg) {
+    async function persistWallpaperBlob(mode, blob, etag) {
       try {
         const norm = normalizeVer(etag);
         if ('caches' in window && blob) {
@@ -1579,17 +1611,18 @@
           await cache.put('/__local_wp_' + mode, new Response(blob, {
             headers: { 'Content-Type': blob.type || 'image/jpeg' }
           }));
-          if (thumbImg) {
-            const thumb = generateThumbDataUrl(thumbImg);
-            saveThumbAtomic(mode, thumb);
+          // Immediately clear stale old thumb (<0.1ms) and record new version to close fast-F5 race window
+          try { localStorage.removeItem(THUMB_KEY_PREFIX + mode); } catch (_) {}
+          if (norm) {
+            try { localStorage.setItem('anime_nav_wp_ver_' + mode, norm); } catch (_) {}
           }
-          if (norm) localStorage.setItem('anime_nav_wp_ver_' + mode, norm);
         }
       } catch (_) {}
     }
 
     async function clearWallpaperCache(mode) {
       try { localStorage.removeItem(THUMB_KEY_PREFIX + mode); } catch (_) {}
+      try { localStorage.removeItem('anime_nav_wp_thumb_v2_' + mode); } catch (_) {}
       try { localStorage.removeItem('anime_nav_wp_thumb_' + mode); } catch (_) {}
       try { localStorage.removeItem('anime_nav_wp_ver_' + mode); } catch (_) {}
       try {
@@ -1718,9 +1751,13 @@
         const blobUrl = URL.createObjectURL(blob);
         const paintedImg = await applyBgCss(isMob, blobUrl, blobUrl, true, reqId);
         if (!paintedImg) return false;
-        // Encode 640px WebP thumb & persist atomically after fade finishes (zero frame drop)
-        setTimeout(() => {
-          persistWallpaperCache(type, blob, etag, paintedImg);
+        // 1) Immediately persist 4K Blob to Cache API (off-main-thread IO) & clear stale thumb
+        const blobSavedPromise = persistWallpaperBlob(type, blob, etag);
+        // 2) Encode 1440px/1080px WebP thumb after 220ms fade completes (zero frame drop)
+        setTimeout(async () => {
+          await blobSavedPromise;
+          if (reqId !== wpReqSeq) return;
+          saveThumbAtomic(type, paintedImg, isMob);
         }, 280);
         return true;
       } catch (err) {
@@ -1755,9 +1792,9 @@
         const img = new Image();
         img.src = u;
         try { await img.decode(); } catch (_) {}
-        const thumb = generateThumbDataUrl(img);
+        saveThumbAtomic(mode, img, mode === 'mobile');
         URL.revokeObjectURL(u);
-        if (thumb) saveThumbAtomic(mode, thumb);
+        try { localStorage.removeItem('anime_nav_wp_thumb_v2_' + mode); } catch (_) {}
         try { localStorage.removeItem('anime_nav_wp_thumb_' + mode); } catch (_) {}
       } catch (_) {}
     }
