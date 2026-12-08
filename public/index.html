@@ -646,20 +646,9 @@
       box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.25);
     }
     .wp-field select option { background: #0f172a; color: #ffffff; }
-    .wp-field input:focus, .wp-field select:focus, .wp-field textarea:focus {
-      border-color: rgba(96, 165, 250, 0.7);
-      box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.25);
-    }
     .wp-field textarea { min-height: 58px; resize: vertical; }
     #wp-refresh-btn.spinning svg { animation: wpSpin 0.8s linear infinite; }
     @keyframes wpSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-
-    .modal-section {
-      margin-top: 18px;
-      padding-top: 14px;
-      border-top: 1px solid #334155;
-    }
-    .modal-section h4 { margin: 0 0 10px 0; font-size: 14px; color: #e2e8f0; }
     .io-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     .io-status { margin-top: 8px; font-size: 12px; color: #93c5fd; min-height: 16px; }
 
@@ -788,8 +777,16 @@
             var layerA = document.getElementById('bg-a');
             if (!layerA) { URL.revokeObjectURL(u); return; }
             layerA.src = u;
+            var failBoot = function () {
+              layerA.removeAttribute('src');
+              URL.revokeObjectURL(u);
+              try {
+                caches.open('anime-nav-bg-v1').then(function (c) { return c.delete('/__local_wp_' + mode); }).catch(function () {});
+              } catch (_) {}
+            };
             var finish = function () {
               if (window.__wpPainted) { URL.revokeObjectURL(u); return; }
+              if (!layerA.naturalWidth) { failBoot(); return; }
               window.__wpBootBlobUrl = u;
               window.__wpBootCacheHit = true;
               layerA.classList.remove('bg-fade');
@@ -798,7 +795,7 @@
               if (thDone) thDone.removeAttribute('src');
             };
             if (typeof layerA.decode === 'function') {
-              return layerA.decode().catch(function () {}).then(finish);
+              return layerA.decode().then(finish, failBoot);
             }
             finish();
           }).catch(function () {});
@@ -934,11 +931,15 @@
       { id: 'bing', name: 'Bing', placeholder: 'Bing 搜索...', url: 'https://www.bing.com/search?q=' }
     ];
 
-    let activeTab = localStorage.getItem(TAB_KEY) || '';
-    let activeEngine = localStorage.getItem(ENGINE_KEY) || 'google';
+    function lsGet(k) { try { return localStorage.getItem(k); } catch (_) { return null; } }
+    function lsSet(k, v) { try { localStorage.setItem(k, v); return true; } catch (_) { return false; } }
+    function lsRemove(k) { try { localStorage.removeItem(k); } catch (_) {} }
+
+    let activeTab = lsGet(TAB_KEY) || '';
+    let activeEngine = lsGet(ENGINE_KEY) || 'google';
     let groupsData = [];
 
-    function getToken() { return localStorage.getItem(TOKEN_KEY) || ''; }
+    function getToken() { return lsGet(TOKEN_KEY) || ''; }
     let toastTimer = null;
     function showToast(msg, ms = 3200) {
       if (!msg) return;
@@ -972,7 +973,7 @@
         });
         const data = await res.json();
         if (data.code === 1001) {
-          localStorage.removeItem(TOKEN_KEY);
+          lsRemove(TOKEN_KEY);
           showLogin();
           throw new Error('登录已过期，请重新登录');
         }
@@ -1069,6 +1070,8 @@
 
     function showLogin() {
       clearGroupsCache();
+      groupsData = [];
+      if (typeof closeSearchResults === 'function') closeSearchResults();
       setAuthView(false);
     }
 
@@ -1088,6 +1091,7 @@
 
     function renderTabs(smooth = false) {
       const bar = document.getElementById('top-tabs');
+      const prevScrollLeft = bar.scrollLeft;
       bar.innerHTML = '';
       const titles = groupsData.map((g) => g.title);
       if (!activeTab || (activeTab !== '__all__' && !titles.includes(activeTab))) {
@@ -1099,7 +1103,7 @@
         el.textContent = t === '__all__' ? '全部' : t;
         el.onclick = () => {
           activeTab = t;
-          localStorage.setItem(TAB_KEY, activeTab);
+          lsSet(TAB_KEY, activeTab);
           renderTabs(true);
           renderCards();
         };
@@ -1109,6 +1113,7 @@
       if (activeEl) {
         const targetLeft = Math.max(0, activeEl.offsetLeft - (bar.clientWidth - activeEl.offsetWidth) / 2);
         if (smooth && typeof bar.scrollTo === 'function') {
+          bar.scrollLeft = prevScrollLeft;
           bar.scrollTo({ left: targetLeft, behavior: 'smooth' });
         } else {
           bar.scrollLeft = targetLeft;
@@ -1146,12 +1151,13 @@
         grid.appendChild(guide);
         return;
       }
+      const frag = document.createDocumentFragment();
       for (const it of items) {
         const a = document.createElement('a');
         a.className = 'card';
         a.href = safeUrl(it.url);
         a.target = '_blank';
-        a.rel = 'noopener';
+        a.rel = 'noopener noreferrer';
         a.title = it.title;
 
         const wrap = document.createElement('div');
@@ -1173,6 +1179,7 @@
         if (resolvedIconSrc) {
           const img = document.createElement('img');
           img.loading = 'lazy';
+          img.referrerPolicy = 'no-referrer';
           img.onerror = () => {
             if (!img.dataset.triedProxy && itemHost && !img.src.includes('/api/favicon')) {
               img.dataset.triedProxy = '1';
@@ -1191,8 +1198,9 @@
         title.className = 'card-title';
         title.textContent = cleanShortTitle(it.title);
         a.append(wrap, title);
-        grid.appendChild(a);
+        frag.appendChild(a);
       }
+      grid.appendChild(frag);
     }
 
 
@@ -1212,7 +1220,7 @@
         opt.onclick = (e) => {
           e.stopPropagation();
           activeEngine = eng.id;
-          localStorage.setItem(ENGINE_KEY, activeEngine);
+          lsSet(ENGINE_KEY, activeEngine);
           dropdown.classList.remove('open');
           syncEngineUI();
           searchInput.focus();
@@ -1263,7 +1271,7 @@
         a.className = 'sr-item';
         a.href = safeUrl(m.url);
         a.target = '_blank';
-        a.rel = 'noopener';
+        a.rel = 'noopener noreferrer';
         a.dataset.idx = String(idx);
         const tEl = document.createElement('span');
         tEl.className = 'sr-title';
@@ -1289,6 +1297,7 @@
 
     searchInput.addEventListener('input', () => renderSearchResults(searchInput.value));
     searchInput.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'ArrowDown' && srMatches.length) {
         e.preventDefault();
         srIndex = (srIndex + 1) % srMatches.length;
@@ -1318,17 +1327,20 @@
       if (!e.target.closest('#search-wrap')) closeSearchResults();
     });
     document.addEventListener('keydown', (e) => {
-      const appVisible = !document.getElementById('app-view').classList.contains('hidden');
-      if (!appVisible) return;
+      if (!document.documentElement.classList.contains('has-token')) return;
+      if (e.key === 'Escape' && modal.classList.contains('open')) {
+        modal.classList.remove('open');
+        return;
+      }
+      if (modal.classList.contains('open')) return;
+      const activeTag = document.activeElement ? document.activeElement.tagName : '';
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         searchInput.focus();
         searchInput.select();
-      } else if (e.key === '/' && !['INPUT', 'TEXTAREA'].includes(document.activeElement.tagName)) {
+      } else if (e.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag)) {
         e.preventDefault();
         searchInput.focus();
-      } else if (e.key === 'Escape' && modal.classList.contains('open')) {
-        modal.classList.remove('open');
       }
     });
     document.getElementById('search-submit').onclick = doSearch;
@@ -1336,10 +1348,13 @@
 
     document.getElementById('login-form').onsubmit = async (e) => {
       e.preventDefault();
+      const btnEl = document.getElementById('login-btn');
+      if (btnEl && btnEl.disabled) return;
       const errEl = document.getElementById('login-err');
       errEl.textContent = '';
       const username = document.getElementById('login-user').value.trim();
       const password = document.getElementById('login-pass').value;
+      if (btnEl) btnEl.disabled = true;
       try {
         if (isSetupMode) {
           const password2 = document.getElementById('login-pass2').value;
@@ -1353,15 +1368,17 @@
           }
           const res = await api('/api/setup', { username, password });
           applyAuthMode(true);
-          localStorage.setItem(TOKEN_KEY, res.token);
+          lsSet(TOKEN_KEY, res.token);
           await loadApp();
         } else {
           const res = await api('/api/login', { username, password });
-          localStorage.setItem(TOKEN_KEY, res.token);
+          lsSet(TOKEN_KEY, res.token);
           await loadApp();
         }
       } catch (err) {
         errEl.textContent = err.message || (isSetupMode ? '初始化失败' : '登录失败');
+      } finally {
+        if (btnEl) btnEl.disabled = false;
       }
     };
 
@@ -1397,15 +1414,20 @@
             save.classList.add('hidden');
             return;
           }
-          await api('/api/panel/itemIconGroup/edit', { id: g.id, title: val, sort: g.sort });
-          await loadApp();
-          renderGroupModal();
+          try {
+            await api('/api/panel/itemIconGroup/edit', { id: g.id, title: val, icon: g.icon, sort: g.sort });
+            await loadApp();
+            renderGroupModal();
+          } catch (err) {
+            showToast(err.message || '保存分组失败');
+          }
         };
         inp.oninput = () => {
           const changed = inp.value.trim() && inp.value.trim() !== g.title;
           save.classList.toggle('hidden', !changed);
         };
         inp.onkeydown = (e) => {
+          if (e.isComposing || e.keyCode === 229) return;
           if (e.key === 'Enter') { e.preventDefault(); doSave(); }
           else if (e.key === 'Escape') { inp.value = g.title; save.classList.add('hidden'); inp.blur(); }
         };
@@ -1418,14 +1440,22 @@
         del.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
         del.onclick = async () => {
           if (!confirm(`确定删除分组「${g.title}」及其下的所有书签吗？`)) return;
-          await api('/api/panel/itemIconGroup/deletes', { ids: [g.id] });
-          await loadApp();
-          renderGroupModal();
+          try {
+            await api('/api/panel/itemIconGroup/deletes', { ids: [g.id] });
+            await loadApp();
+            renderGroupModal();
+          } catch (err) {
+            showToast(err.message || '删除分组失败');
+          }
         };
 
         row.addEventListener('dragstart', (e) => {
           if (document.activeElement === inp) { e.preventDefault(); return; }
           dragGroupId = g.id;
+          if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = 'move';
+            e.dataTransfer.setData('text/plain', String(g.id));
+          }
           row.classList.add('dragging');
         });
         row.addEventListener('dragend', () => {
@@ -1449,9 +1479,15 @@
           const [moved] = groupsData.splice(fromIdx, 1);
           groupsData.splice(toIdx, 0, moved);
           renderGroupModal();
-          await api('/api/panel/itemIconGroup/reorder', { ids: groupsData.map((x) => x.id) });
-          await loadApp();
-          renderGroupModal();
+          try {
+            await api('/api/panel/itemIconGroup/reorder', { ids: groupsData.map((x) => x.id) });
+            await loadApp();
+            renderGroupModal();
+          } catch (err) {
+            showToast(err.message || '排序保存失败');
+            await loadApp().catch(() => {});
+            renderGroupModal();
+          }
         });
 
         row.append(handle, inp, save, del);
@@ -1475,7 +1511,7 @@
     document.getElementById('modal-close').onclick = () => modal.classList.remove('open');
     modal.addEventListener('click', (e) => { if (e.target === modal) modal.classList.remove('open'); });
     document.getElementById('logout-btn').onclick = () => {
-      localStorage.removeItem(TOKEN_KEY);
+      lsRemove(TOKEN_KEY);
       modal.classList.remove('open');
       showLogin();
       showToast('已退出登录');
@@ -1489,14 +1525,19 @@
     async function submitNewGroup() {
       const val = newGroupInp.value.trim();
       if (!val) return;
-      await api('/api/panel/itemIconGroup/edit', { title: val, sort: groupsData.length + 1 });
-      newGroupInp.value = '';
-      addGroupBar.classList.add('hidden');
-      await loadApp();
-      renderGroupModal();
+      try {
+        await api('/api/panel/itemIconGroup/edit', { title: val, sort: groupsData.length + 1 });
+        newGroupInp.value = '';
+        addGroupBar.classList.add('hidden');
+        await loadApp();
+        renderGroupModal();
+      } catch (err) {
+        showToast(err.message || '新增分组失败');
+      }
     }
     document.getElementById('add-group-btn').onclick = submitNewGroup;
     newGroupInp.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Enter') { e.preventDefault(); submitNewGroup(); }
       else if (e.key === 'Escape') { newGroupInp.value = ''; addGroupBar.classList.add('hidden'); }
     });
@@ -1505,8 +1546,7 @@
     let wpReqSeq = 0;
     let activeSwapCtrl = null;
     let activeDirectImg = null;
-    let activeBlobPc = '';
-    let activeBlobMobile = '';
+    let activeBlobUrl = '';
     let lastSwapClickAt = 0;
     let activeSwapStartAt = 0;
 
@@ -1523,8 +1563,7 @@
     let activeBgLayer = 'a';
     let renderedBgMode = window.__wpBootMode || (window.innerWidth <= 768 ? 'mobile' : 'pc');
     if (window.__wpBootBlobUrl) {
-      if (renderedBgMode === 'mobile') activeBlobMobile = window.__wpBootBlobUrl;
-      else activeBlobPc = window.__wpBootBlobUrl;
+      activeBlobUrl = window.__wpBootBlobUrl;
       window.__wpBootBlobUrl = '';
     }
 
@@ -1597,6 +1636,9 @@
 
     function saveThumbAtomic(mode, img, isMob) {
       const key = THUMB_KEY_PREFIX + mode;
+      lsRemove('anime_nav_wp_thumb_v3_' + mode);
+      lsRemove('anime_nav_wp_thumb_v2_' + mode);
+      lsRemove('anime_nav_wp_thumb_' + mode);
       const attempts = [0, 1440, 1080];
       for (const side of attempts) {
         const thumb = generateThumbDataUrl(img, isMob, side);
@@ -1611,29 +1653,29 @@
       return false;
     }
 
-    async function persistWallpaperBlob(mode, blob, etag) {
+    async function persistWallpaperBlob(mode, blob, etag, reqId = null) {
       try {
+        if (reqId !== null && reqId !== wpReqSeq) return;
         const norm = normalizeVer(etag);
         if ('caches' in window && blob) {
           const cache = await caches.open(WP_CACHE_NAME);
+          if (reqId !== null && reqId !== wpReqSeq) return;
           await cache.put('/__local_wp_' + mode, new Response(blob, {
             headers: { 'Content-Type': blob.type || 'image/jpeg' }
           }));
-          try { localStorage.removeItem(THUMB_KEY_PREFIX + mode); } catch (_) {}
-          if (norm) {
-            try { localStorage.setItem('anime_nav_wp_ver_' + mode, norm); } catch (_) {}
-          }
+          if (reqId !== null && reqId !== wpReqSeq) return;
+          lsRemove(THUMB_KEY_PREFIX + mode);
+          if (norm) lsSet('anime_nav_wp_ver_' + mode, norm);
         }
       } catch (_) {}
     }
 
     async function clearWallpaperCache(mode) {
-      try { localStorage.removeItem(THUMB_KEY_PREFIX + mode); } catch (_) {}
-      try { localStorage.removeItem('anime_nav_wp_thumb_v3_' + mode); } catch (_) {}
-      try { localStorage.removeItem('anime_nav_wp_thumb_v3_' + mode); } catch (_) {}
-        try { localStorage.removeItem('anime_nav_wp_thumb_v2_' + mode); } catch (_) {}
-      try { localStorage.removeItem('anime_nav_wp_thumb_' + mode); } catch (_) {}
-      try { localStorage.removeItem('anime_nav_wp_ver_' + mode); } catch (_) {}
+      lsRemove(THUMB_KEY_PREFIX + mode);
+      lsRemove('anime_nav_wp_thumb_v3_' + mode);
+      lsRemove('anime_nav_wp_thumb_v2_' + mode);
+      lsRemove('anime_nav_wp_thumb_' + mode);
+      lsRemove('anime_nav_wp_ver_' + mode);
       try {
         const thEl = document.getElementById('bg-thumb');
         if (thEl && mode === renderedBgMode) thEl.removeAttribute('src');
@@ -1659,7 +1701,8 @@
       if (typeof nextEl.decode === 'function') {
         try { await nextEl.decode(); } catch (_) {}
       }
-      if (reqId !== null && reqId !== wpReqSeq) {
+      if (!nextEl.naturalWidth || (reqId !== null && reqId !== wpReqSeq)) {
+        nextEl.removeAttribute('src');
         if (newBlobUrl) URL.revokeObjectURL(newBlobUrl);
         return null;
       }
@@ -1676,9 +1719,8 @@
         if (staleBoot !== newBlobUrl) setTimeout(() => URL.revokeObjectURL(staleBoot), 500);
       }
 
-      const prevBlob = isMob ? activeBlobMobile : activeBlobPc;
-      if (isMob) activeBlobMobile = newBlobUrl;
-      else activeBlobPc = newBlobUrl;
+      const prevBlob = activeBlobUrl;
+      activeBlobUrl = newBlobUrl;
 
       if (curEl) curEl.classList.remove('bg-top');
       nextEl.classList.add('bg-top');
@@ -1686,14 +1728,20 @@
         void nextEl.offsetWidth;
         nextEl.classList.add('bg-fade', 'visible');
         bgFadeTimer = setTimeout(() => {
-          if (curEl) curEl.classList.remove('visible', 'bg-fade');
+          if (curEl) {
+            curEl.classList.remove('visible', 'bg-fade');
+            curEl.removeAttribute('src');
+          }
           nextEl.classList.remove('bg-fade');
           const thEl = document.getElementById('bg-thumb');
           if (thEl) thEl.removeAttribute('src');
         }, 250);
       } else {
         nextEl.classList.add('visible');
-        if (curEl) curEl.classList.remove('visible', 'bg-fade');
+        if (curEl) {
+          curEl.classList.remove('visible', 'bg-fade');
+          curEl.removeAttribute('src');
+        }
         const thEl = document.getElementById('bg-thumb');
         if (thEl) thEl.removeAttribute('src');
       }
@@ -1765,7 +1813,7 @@
         const paintedImg = await applyBgCss(isMob, blobUrl, blobUrl, true, reqId);
         if (!paintedImg) return false;
         // 1) Immediately persist 4K Blob to Cache API (off-main-thread IO) & clear stale thumb
-        const blobSavedPromise = persistWallpaperBlob(type, blob, etag);
+        const blobSavedPromise = persistWallpaperBlob(type, blob, etag, reqId);
         // 2) Encode 1440px/1080px WebP thumb after 220ms fade completes (zero frame drop)
         setTimeout(async () => {
           await blobSavedPromise;
@@ -1807,8 +1855,9 @@
         try { await img.decode(); } catch (_) {}
         saveThumbAtomic(mode, img, mode === 'mobile');
         URL.revokeObjectURL(u);
-        try { localStorage.removeItem('anime_nav_wp_thumb_v2_' + mode); } catch (_) {}
-        try { localStorage.removeItem('anime_nav_wp_thumb_' + mode); } catch (_) {}
+        lsRemove('anime_nav_wp_thumb_v3_' + mode);
+        lsRemove('anime_nav_wp_thumb_v2_' + mode);
+        lsRemove('anime_nav_wp_thumb_' + mode);
       } catch (_) {}
     }
 
@@ -1821,9 +1870,7 @@
         ]);
       }
       if (window.__wpBootBlobUrl) {
-        const bootMode = window.__wpBootMode || (window.innerWidth <= 768 ? 'mobile' : 'pc');
-        if (bootMode === 'mobile') activeBlobMobile = window.__wpBootBlobUrl;
-        else activeBlobPc = window.__wpBootBlobUrl;
+        activeBlobUrl = window.__wpBootBlobUrl;
         window.__wpBootBlobUrl = '';
       }
       const isMob = window.innerWidth <= 768;
@@ -1841,7 +1888,7 @@
       } catch (_) {}
 
       if (hasCache && serverVer && localVer === serverVer) {
-        // 0 network requests! Offline-upgrade old thumb to 640px v2 if needed
+        // 0 network requests! Offline-upgrade old thumb to native v4 if needed
         setTimeout(() => { backfillThumbFromCache(mode); }, 200);
         return;
       }
@@ -1854,8 +1901,9 @@
       const mode = isMob ? 'mobile' : 'pc';
       if (mode === renderedBgMode) return;
       renderedBgMode = mode;
+      const reqId = ++wpReqSeq;
       try {
-        const thumb = localStorage.getItem(THUMB_KEY_PREFIX + mode);
+        const thumb = lsGet(THUMB_KEY_PREFIX + mode);
         const thEl = document.getElementById('bg-thumb');
         if (thEl) {
           if (thumb) thEl.src = thumb;
@@ -1864,16 +1912,17 @@
         if ('caches' in window) {
           const cache = await caches.open(WP_CACHE_NAME);
           const res = await cache.match('/__local_wp_' + mode);
-          if (res) {
+          if (res && reqId === wpReqSeq) {
             const blob = await res.blob();
+            if (reqId !== wpReqSeq) return;
             const u = URL.createObjectURL(blob);
-            await applyBgCss(isMob, u, u, false, null);
-            if (lastConfigData) syncWallpaperWithConfig(lastConfigData);
-            return;
+            const painted = await applyBgCss(isMob, u, u, false, reqId);
+            if (painted && lastConfigData) syncWallpaperWithConfig(lastConfigData);
+            if (painted) return;
           }
         }
       } catch (_) {}
-      preloadAndSwapBg(lastConfigData || {}, ++wpReqSeq, null, true);
+      if (reqId === wpReqSeq) preloadAndSwapBg(lastConfigData || {}, reqId, null, true);
     }
 
     function reloadWallpaperBg(meta = {}) {
@@ -1893,6 +1942,7 @@
     function renderLikedBtn() {
       const isMob = window.innerWidth <= 768;
       const on = isMob ? wpLikedState.likedMobile : wpLikedState.likedPc;
+      document.documentElement.classList.toggle('wp-liked', Boolean(on));
       wpLikeBtn.classList.toggle('liked', Boolean(on));
       wpLikeBtn.title = on ? '已喜欢（再次点击取消喜欢）' : '喜欢这张壁纸（提高同类主题权重）';
     }
@@ -1906,7 +1956,6 @@
       renderLikedBtn();
     }
     renderLikedBtn();
-    window.addEventListener('resize', renderLikedBtn);
 
     const wpRefreshBtn = document.getElementById('wp-refresh-btn');
     async function runWallpaperSwap(endpoint, extraBody = {}, decoupleApi = false) {
@@ -1931,6 +1980,7 @@
         if (reqId !== wpReqSeq) return;
         if (res && res.warning) showToast(res.warning);
         syncLikedUI(res);
+        if (res && res.switched === false) return;
         await preloadAndSwapBg(res || {}, reqId, ctrl.signal);
       } catch (err) {
         if (reqId !== wpReqSeq) return;
@@ -1982,7 +2032,12 @@
     };
 
     const wpStatus = document.getElementById('wp-status');
+    const wpSaveBtn = document.getElementById('wp-save-btn');
+    const wpSaveRefreshBtn = document.getElementById('wp-save-refresh-btn');
     async function saveWallpaperConfig(refreshNow) {
+      if (wpSaveBtn.disabled) return;
+      wpSaveBtn.disabled = true;
+      wpSaveRefreshBtn.disabled = true;
       wpStatus.textContent = refreshNow ? '正在保存并拉取新壁纸...' : '正在保存...';
       try {
         const saveRes = await api('/api/panel/wallpaper/config/save', {
@@ -1995,10 +2050,14 @@
         });
         if (saveRes && saveRes.warning) showToast(saveRes.warning);
         syncLikedUI(saveRes);
-        await reloadWallpaperBg(saveRes || {});
+        if (refreshNow) await reloadWallpaperBg(saveRes || {});
+        else await syncWallpaperWithConfig(saveRes || {});
         wpStatus.textContent = refreshNow ? '已保存并切换壁纸' : '壁纸设置已保存';
       } catch (err) {
         wpStatus.textContent = '保存失败：' + (err.message || '请检查输入');
+      } finally {
+        wpSaveBtn.disabled = false;
+        wpSaveRefreshBtn.disabled = false;
       }
     }
     document.getElementById('wp-save-btn').onclick = () => saveWallpaperConfig(false);
@@ -2017,12 +2076,16 @@
         if (!map.has(g)) map.set(g, []);
         map.get(g).push({ title: (title || url).trim().slice(0, 80), url: url.trim() });
       };
+      const visitedDls = new Set();
       const walk = (dl, folder) => {
-        if (!dl) return;
+        if (!dl || visitedDls.has(dl)) return;
+        visitedDls.add(dl);
         Array.from(dl.children).forEach((el) => {
           if (el.tagName === 'DT') {
             const h3 = el.querySelector(':scope > H3');
-            const subDl = el.querySelector(':scope > DL');
+            const nestedDl = el.querySelector(':scope > DL');
+            const sibDl = !nestedDl && el.nextElementSibling && el.nextElementSibling.tagName === 'DL' ? el.nextElementSibling : null;
+            const subDl = nestedDl || sibDl;
             const a = el.querySelector(':scope > A');
             if (h3 && subDl) {
               walk(subDl, h3.textContent || folder);
@@ -2045,7 +2108,9 @@
       return Array.from(map.entries()).map(([title, items]) => ({ title, items }));
     }
 
+    let isImporting = false;
     async function runChunkedImport(groupsList) {
+      if (isImporting) return;
       const flat = [];
       for (const g of groupsList) {
         for (const it of (g.items || g.itemInfos || [])) {
@@ -2056,25 +2121,36 @@
         ioStatus.textContent = '未检测到有效网址书签';
         return;
       }
-      const CHUNK = 25;
-      let totalGroups = 0, totalItems = 0, totalSkipped = 0;
-      for (let i = 0; i < flat.length; i += CHUNK) {
-        const slice = flat.slice(i, i + CHUNK);
-        const byGroup = new Map();
-        for (const entry of slice) {
-          if (!byGroup.has(entry.groupTitle)) byGroup.set(entry.groupTitle, []);
-          byGroup.get(entry.groupTitle).push(entry.item);
+      const impHtmlBtn = document.getElementById('import-html-btn');
+      const impJsonBtn = document.getElementById('import-json-btn');
+      isImporting = true;
+      impHtmlBtn.disabled = true;
+      impJsonBtn.disabled = true;
+      try {
+        const CHUNK = 25;
+        let totalGroups = 0, totalItems = 0, totalSkipped = 0;
+        for (let i = 0; i < flat.length; i += CHUNK) {
+          const slice = flat.slice(i, i + CHUNK);
+          const byGroup = new Map();
+          for (const entry of slice) {
+            if (!byGroup.has(entry.groupTitle)) byGroup.set(entry.groupTitle, []);
+            byGroup.get(entry.groupTitle).push(entry.item);
+          }
+          const payload = Array.from(byGroup.entries()).map(([title, items]) => ({ title, items }));
+          ioStatus.textContent = `正在导入 ${Math.min(i + CHUNK, flat.length)} / ${flat.length}...`;
+          const res = await api('/api/panel/import', { groups: payload });
+          totalGroups += res.addedGroups || 0;
+          totalItems += res.addedItems || 0;
+          totalSkipped += res.skippedItems || 0;
         }
-        const payload = Array.from(byGroup.entries()).map(([title, items]) => ({ title, items }));
-        ioStatus.textContent = `正在导入 ${Math.min(i + CHUNK, flat.length)} / ${flat.length}...`;
-        const res = await api('/api/panel/import', { groups: payload });
-        totalGroups += res.addedGroups || 0;
-        totalItems += res.addedItems || 0;
-        totalSkipped += res.skippedItems || 0;
+        ioStatus.textContent = `导入完成：新增 ${totalGroups} 个分组、${totalItems} 个书签（跳过重复 ${totalSkipped} 个）`;
+        await loadApp();
+        renderGroupModal();
+      } finally {
+        isImporting = false;
+        impHtmlBtn.disabled = false;
+        impJsonBtn.disabled = false;
       }
-      ioStatus.textContent = `导入完成：新增 ${totalGroups} 个分组、${totalItems} 个书签（跳过重复 ${totalSkipped} 个）`;
-      await loadApp();
-      renderGroupModal();
     }
 
     document.getElementById('import-html-btn').onclick = () => htmlFileInp.click();
@@ -2117,8 +2193,9 @@
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
       a.download = `anime-nav-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      const dlUrl = a.href;
       a.click();
-      URL.revokeObjectURL(a.href);
+      setTimeout(() => URL.revokeObjectURL(dlUrl), 1000);
       ioStatus.textContent = '已导出 JSON 备份文件';
     };
 
@@ -2147,8 +2224,9 @@
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
       a.download = `anime-nav-bookmarks-${new Date().toISOString().slice(0, 10)}.html`;
+      const dlUrl = a.href;
       a.click();
-      URL.revokeObjectURL(a.href);
+      setTimeout(() => URL.revokeObjectURL(dlUrl), 1000);
       ioStatus.textContent = '已导出浏览器通用 HTML 书签文件';
     };
 
@@ -2181,14 +2259,22 @@
     let resizeTimer = null;
     window.addEventListener('resize', () => {
       clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(() => { switchBgForBreakpoint(); }, 180);
+      resizeTimer = setTimeout(() => {
+        renderLikedBtn();
+        switchBgForBreakpoint();
+      }, 180);
     });
 
     if (getToken()) {
-      hydrateCachedApp();
+      const hadCache = hydrateCachedApp();
       Promise.all([
         loadConfig(),
-        loadApp().catch(() => showLogin()),
+        loadApp().catch(() => {
+          if (getToken()) {
+            if (hadCache) showToast('网络波动，已展示本地缓存书签');
+            else showToast('书签加载失败，请稍后刷新重试');
+          }
+        }),
       ]);
     } else {
       loadConfig().then(() => showLogin());
