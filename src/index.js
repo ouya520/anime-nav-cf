@@ -661,14 +661,20 @@ async function fetchMoebooruTiered(baseUrl, sourceName, cfg, kindKey, categories
           if (MOEBOORU_BLACKLIST.has(t)) { blocked = true; break; }
         }
         if (blocked) continue;
-        const chosenUrl = normalizeWallpaperUrl(post.jpeg_url || post.file_url);
+        const maxLosslessBytes = kindKey === 'mobile' ? 3 * 1024 * 1024 : 5 * 1024 * 1024;
+        const rawFileUrl = normalizeWallpaperUrl(post.file_url);
+        const rawFileSize = Number(post.file_size || 0);
+        const useLossless = Boolean(rawFileUrl && rawFileSize > 0 && rawFileSize <= maxLosslessBytes);
+        const chosenUrl = useLossless ? rawFileUrl : normalizeWallpaperUrl(post.jpeg_url || post.file_url);
         if (!chosenUrl) continue;
         let hostOk = false;
         try { hostOk = isAllowedWallpaperHost(new URL(chosenUrl).hostname); } catch (_) {}
         if (!hostOk) continue;
-        const size = Number(post.jpeg_file_size) > 0 ? Number(post.jpeg_file_size) : Number(post.file_size || 0);
-        const w = Number(post.jpeg_width || post.width || 0);
-        const h = Number(post.jpeg_height || post.height || 0);
+        const size = useLossless
+          ? rawFileSize
+          : (Number(post.jpeg_file_size) > 0 ? Number(post.jpeg_file_size) : rawFileSize);
+        const w = useLossless ? Number(post.width || 0) : Number(post.jpeg_width || post.width || 0);
+        const h = useLossless ? Number(post.height || 0) : Number(post.jpeg_height || post.height || 0);
         if (!w || !h || !size) continue;
         const fileType = /\.png(\?|$)/i.test(chosenUrl) ? 'image/png' : 'image/jpeg';
         mapped.push({

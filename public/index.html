@@ -41,7 +41,7 @@
       background-repeat: no-repeat;
       will-change: opacity;
     }
-    img.bg-layer:not([src]) { opacity: 0; }
+    #bg-thumb:not([src]), img.bg-layer:not([src]) { opacity: 0; }
     #bg-stage {
       z-index: 0;
       background-color: #0f172a;
@@ -769,7 +769,7 @@
       window.__wpBootCacheHit = false;
       window.__wpBootPromise = null;
       try {
-        var thumb = localStorage.getItem('anime_nav_wp_thumb_v3_' + mode);
+        var thumb = localStorage.getItem('anime_nav_wp_thumb_v4_' + mode);
         if (thumb) {
           var th = document.getElementById('bg-thumb');
           if (th) th.src = thumb;
@@ -794,6 +794,8 @@
               window.__wpBootCacheHit = true;
               layerA.classList.remove('bg-fade');
               layerA.classList.add('bg-top', 'visible');
+              var thDone = document.getElementById('bg-thumb');
+              if (thDone) thDone.removeAttribute('src');
             };
             if (typeof layerA.decode === 'function') {
               return layerA.decode().catch(function () {}).then(finish);
@@ -1526,8 +1528,17 @@
       window.__wpBootBlobUrl = '';
     }
 
-    const THUMB_KEY_PREFIX = 'anime_nav_wp_thumb_v3_';
-    const THUMB_MAX_CHARS = 280000;
+    const THUMB_KEY_PREFIX = 'anime_nav_wp_thumb_v4_';
+    const THUMB_MAX_CHARS = 650000;
+
+    function getTargetThumbSide(isMob) {
+      if (isMob) return 1920; // True 1080p vertical (1080x1920), immune to mobile address-bar innerHeight jitter
+      const sw = (window.screen && window.screen.width) || window.innerWidth || 1920;
+      const sh = (window.screen && window.screen.height) || window.innerHeight || 1080;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const physLong = Math.round(Math.max(sw, sh) * dpr);
+      return Math.min(2240, Math.max(1920, physLong));
+    }
 
     function drawScaledCanvas(img, maxSide) {
       const iw = img && img.naturalWidth ? img.naturalWidth : 0;
@@ -1549,21 +1560,30 @@
 
     function generateThumbDataUrl(img, isMob, customMaxSide = 0) {
       try {
-        const targetSide = customMaxSide || (isMob ? 1080 : 1440);
+        const targetSide = customMaxSide || getTargetThumbSide(isMob);
         const cv = drawScaledCanvas(img, targetSide);
         if (!cv) return '';
-        let webp = cv.toDataURL('image/webp', 0.82);
+        let webp = cv.toDataURL('image/webp', 0.85);
         if (webp && webp.startsWith('data:image/webp')) {
           if (webp.length > THUMB_MAX_CHARS) {
-            webp = cv.toDataURL('image/webp', 0.68);
+            webp = cv.toDataURL('image/webp', 0.76);
+          }
+          if (webp.length > THUMB_MAX_CHARS && targetSide > 1440) {
+            const cv2 = drawScaledCanvas(img, 1440);
+            if (cv2) webp = cv2.toDataURL('image/webp', 0.72);
           }
           return webp;
         }
-        // Safari / non-WebP fallback: cap to 1080px JPEG with 280K safety valve
-        const jpgCv = (!customMaxSide && targetSide > 1080) ? (drawScaledCanvas(img, 1080) || cv) : cv;
-        let jpg = jpgCv.toDataURL('image/jpeg', 0.75);
+        // Safari / non-WebP fallback: 1440px JPEG with stepped safety valve
+        const jpgSide = customMaxSide ? Math.min(customMaxSide, 1440) : 1440;
+        const jpgCv = jpgSide !== targetSide ? (drawScaledCanvas(img, jpgSide) || cv) : cv;
+        let jpg = jpgCv.toDataURL('image/jpeg', 0.80);
         if (jpg && jpg.length > THUMB_MAX_CHARS) {
-          jpg = jpgCv.toDataURL('image/jpeg', 0.62);
+          jpg = jpgCv.toDataURL('image/jpeg', 0.70);
+        }
+        if (jpg && jpg.length > THUMB_MAX_CHARS && jpgSide > 1080) {
+          const jpgCv2 = drawScaledCanvas(img, 1080);
+          if (jpgCv2) jpg = jpgCv2.toDataURL('image/jpeg', 0.68);
         }
         return jpg || '';
       } catch (_) {
@@ -1577,30 +1597,18 @@
 
     function saveThumbAtomic(mode, img, isMob) {
       const key = THUMB_KEY_PREFIX + mode;
-      const thumb = generateThumbDataUrl(img, isMob, 0);
-      if (!thumb) {
-        try { localStorage.removeItem(key); } catch (_) {}
-        return false;
-      }
-      try {
-        localStorage.setItem(key, thumb);
-        const thEl = document.getElementById('bg-thumb');
-        if (thEl && mode === renderedBgMode) thEl.src = thumb;
-        return true;
-      } catch (_) {
-        // Quota fallback: retry at 800px before giving up
+      const attempts = [0, 1440, 1080];
+      for (const side of attempts) {
+        const thumb = generateThumbDataUrl(img, isMob, side);
+        if (!thumb) break;
         try {
-          const fallbackThumb = generateThumbDataUrl(img, isMob, 800);
-          if (fallbackThumb) {
-            localStorage.setItem(key, fallbackThumb);
-            const thEl = document.getElementById('bg-thumb');
-            if (thEl && mode === renderedBgMode) thEl.src = fallbackThumb;
-            return true;
-          }
-        } catch (__) {}
-        try { localStorage.removeItem(key); } catch (___) {}
-        return false;
+          // Persist to localStorage only (for next refresh); never re-attach to active #bg-thumb DOM to keep single-layer GPU memory
+          localStorage.setItem(key, thumb);
+          return true;
+        } catch (_) {}
       }
+      try { localStorage.removeItem(key); } catch (_) {}
+      return false;
     }
 
     async function persistWallpaperBlob(mode, blob, etag) {
@@ -1611,7 +1619,6 @@
           await cache.put('/__local_wp_' + mode, new Response(blob, {
             headers: { 'Content-Type': blob.type || 'image/jpeg' }
           }));
-          // Immediately clear stale old thumb (<0.1ms) and record new version to close fast-F5 race window
           try { localStorage.removeItem(THUMB_KEY_PREFIX + mode); } catch (_) {}
           if (norm) {
             try { localStorage.setItem('anime_nav_wp_ver_' + mode, norm); } catch (_) {}
@@ -1622,7 +1629,9 @@
 
     async function clearWallpaperCache(mode) {
       try { localStorage.removeItem(THUMB_KEY_PREFIX + mode); } catch (_) {}
-      try { localStorage.removeItem('anime_nav_wp_thumb_v2_' + mode); } catch (_) {}
+      try { localStorage.removeItem('anime_nav_wp_thumb_v3_' + mode); } catch (_) {}
+      try { localStorage.removeItem('anime_nav_wp_thumb_v3_' + mode); } catch (_) {}
+        try { localStorage.removeItem('anime_nav_wp_thumb_v2_' + mode); } catch (_) {}
       try { localStorage.removeItem('anime_nav_wp_thumb_' + mode); } catch (_) {}
       try { localStorage.removeItem('anime_nav_wp_ver_' + mode); } catch (_) {}
       try {
@@ -1679,10 +1688,14 @@
         bgFadeTimer = setTimeout(() => {
           if (curEl) curEl.classList.remove('visible', 'bg-fade');
           nextEl.classList.remove('bg-fade');
+          const thEl = document.getElementById('bg-thumb');
+          if (thEl) thEl.removeAttribute('src');
         }, 250);
       } else {
         nextEl.classList.add('visible');
         if (curEl) curEl.classList.remove('visible', 'bg-fade');
+        const thEl = document.getElementById('bg-thumb');
+        if (thEl) thEl.removeAttribute('src');
       }
       activeBgLayer = nextLayerKey;
 
