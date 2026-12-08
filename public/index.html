@@ -14,11 +14,24 @@
       background-color: #0f172a;
       color: #ffffff;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      scrollbar-width: none;
+    }
+    html::-webkit-scrollbar, body::-webkit-scrollbar { display: none; }
+    html:not(.has-token) #app-view { display: none; }
+    html.has-token #login-view { display: none; }
+    html.wp-liked #wp-like-btn {
+      color: #fb7185;
+      border-color: rgba(251, 113, 133, 0.55);
+      background: rgba(251, 113, 133, 0.22);
     }
     body { position: relative; z-index: 0; }
     .bg-layer {
       position: fixed;
-      inset: 0;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100vh;
+      height: 100lvh;
       pointer-events: none;
       background-size: cover;
       background-position: center;
@@ -26,18 +39,23 @@
       will-change: opacity, transform;
     }
     #bg-stage {
-      z-index: -3;
+      z-index: 0;
       background-color: #0f172a;
     }
     #bg-a, #bg-b {
-      z-index: -2;
+      z-index: 1;
       opacity: 0;
       transition: opacity 0.22s ease;
     }
+    #bg-a.bg-top, #bg-b.bg-top { z-index: 2; }
     #bg-a.visible, #bg-b.visible { opacity: 1; }
     #bg-scrim {
-      z-index: -1;
+      z-index: 3;
       background-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.34) 0%, rgba(0, 0, 0, 0) 22%);
+    }
+    #login-view, #app-view {
+      position: relative;
+      z-index: 10;
     }
 
     #top-tabs {
@@ -703,7 +721,7 @@
       }
       .top-tab { flex: none; font-size: 14px; padding: 10px 2px; }
       #manage-btn { top: auto; right: auto; left: 16px; bottom: 16px; opacity: 0.62; }
-      #search-wrap { margin: 28px auto 32px auto; }
+      #search-wrap { margin: 16px auto 32px auto; }
     }
     @media (max-width: 480px) {
       .cards-grid {
@@ -712,6 +730,20 @@
       }
     }
   </style>
+  <script>
+    (function () {
+      try {
+        if (localStorage.getItem('anime_nav_cf_token_v1')) {
+          document.documentElement.classList.add('has-token');
+        }
+        var mode = window.innerWidth <= 768 ? 'mobile' : 'pc';
+        var saved = JSON.parse(localStorage.getItem('anime_nav_wp_liked_v1') || 'null');
+        if (saved && (mode === 'mobile' ? saved.likedMobile : saved.likedPc)) {
+          document.documentElement.classList.add('wp-liked');
+        }
+      } catch (_) {}
+    })();
+  </script>
 </head>
 <body>
   <div id="bg-stage" class="bg-layer"></div>
@@ -725,6 +757,7 @@
       window.__wpPainted = false;
       window.__wpBootBlobUrl = '';
       window.__wpBootCacheHit = false;
+      window.__wpBootPromise = null;
       try {
         var thumb = localStorage.getItem('anime_nav_wp_thumb_' + mode);
         if (thumb) {
@@ -734,7 +767,7 @@
       } catch (_) {}
       try {
         if ('caches' in window) {
-          caches.open('anime-nav-bg-v1').then(function (cache) {
+          window.__wpBootPromise = caches.open('anime-nav-bg-v1').then(function (cache) {
             return cache.match('/__local_wp_' + mode);
           }).then(function (res) {
             if (!res) return null;
@@ -742,20 +775,30 @@
           }).then(function (blob) {
             if (!blob || window.__wpPainted) return;
             var u = URL.createObjectURL(blob);
-            if (window.__wpPainted) { URL.revokeObjectURL(u); return; }
-            window.__wpBootBlobUrl = u;
-            window.__wpBootCacheHit = true;
-            var layerA = document.getElementById('bg-a');
-            if (layerA) {
-              layerA.style.backgroundImage = 'url(' + JSON.stringify(u) + ')';
-              layerA.classList.add('visible');
+            var img = new Image();
+            img.src = u;
+            var finish = function () {
+              if (window.__wpPainted) { URL.revokeObjectURL(u); return; }
+              window.__wpBootBlobUrl = u;
+              window.__wpBootCacheHit = true;
+              var layerA = document.getElementById('bg-a');
+              if (layerA) {
+                layerA.style.transition = 'none';
+                layerA.style.backgroundImage = 'url(' + JSON.stringify(u) + ')';
+                layerA.classList.add('bg-top', 'visible');
+                requestAnimationFrame(function () { layerA.style.transition = ''; });
+              }
+            };
+            if (typeof img.decode === 'function') {
+              return img.decode().catch(function () {}).then(finish);
             }
+            finish();
           }).catch(function () {});
         }
       } catch (_) {}
     })();
   </script>
-  <div id="login-view" class="hidden">
+  <div id="login-view">
     <form id="login-form" class="login-card">
       <h1 id="brand-title" class="login-title">AnimeNav</h1>
       <div id="login-sub" class="login-sub hidden">首次使用 · 请设置管理员账号和密码</div>
@@ -767,7 +810,7 @@
     </form>
   </div>
 
-  <div id="app-view" class="hidden">
+  <div id="app-view">
     <div id="top-tabs"></div>
     <button id="manage-btn" title="分组管理" type="button">
       <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M3 3h8v8H3V3zm10 0h8v8h-8V3zM3 13h8v8H3v-8zm10 0h8v8h-8v-8z"/></svg>
@@ -789,7 +832,7 @@
     <div id="main-view">
       <div id="search-wrap">
         <div class="search-box">
-          <div id="engine-btn" class="engine-select"></div>
+          <div id="engine-btn" class="engine-select">Google ▾</div>
           <div id="engine-dropdown" class="engine-dropdown"></div>
           <input id="search-input" class="search-input" type="text" />
           <button id="search-submit" class="search-submit" type="button">
@@ -969,6 +1012,10 @@
       try { localStorage.removeItem(GROUPS_CACHE_KEY); } catch (_) {}
     }
 
+    function setAuthView(loggedIn) {
+      document.documentElement.classList.toggle('has-token', Boolean(loggedIn));
+    }
+
     function hydrateCachedApp() {
       if (!getToken()) return false;
       try {
@@ -978,11 +1025,9 @@
         if (!Array.isArray(parsed)) return false;
         groupsData = parsed;
         lastGroupsJson = raw;
-        document.getElementById('login-view').classList.add('hidden');
-        document.getElementById('app-view').classList.remove('hidden');
-        renderTabs();
+        setAuthView(true);
+        renderTabs(false);
         renderCards();
-        adjustMobileSearchOffset();
         return true;
       } catch (_) {
         return false;
@@ -1016,13 +1061,11 @@
 
     function showLogin() {
       clearGroupsCache();
-      document.getElementById('app-view').classList.add('hidden');
-      document.getElementById('login-view').classList.remove('hidden');
+      setAuthView(false);
     }
 
     async function loadApp() {
-      document.getElementById('login-view').classList.add('hidden');
-      document.getElementById('app-view').classList.remove('hidden');
+      setAuthView(true);
       const data = await api('/api/panel/itemIcon/getListAllGroup');
       const freshList = data.list || [];
       const freshJson = JSON.stringify(freshList);
@@ -1030,13 +1073,12 @@
         groupsData = freshList;
         lastGroupsJson = freshJson;
         try { localStorage.setItem(GROUPS_CACHE_KEY, freshJson); } catch (_) {}
-        renderTabs();
+        renderTabs(false);
         renderCards();
-        adjustMobileSearchOffset();
       }
     }
 
-    function renderTabs() {
+    function renderTabs(smooth = false) {
       const bar = document.getElementById('top-tabs');
       bar.innerHTML = '';
       const titles = groupsData.map((g) => g.title);
@@ -1050,14 +1092,19 @@
         el.onclick = () => {
           activeTab = t;
           localStorage.setItem(TAB_KEY, activeTab);
-          renderTabs();
+          renderTabs(true);
           renderCards();
         };
         bar.appendChild(el);
       });
       const activeEl = bar.querySelector('.top-tab.active');
-      if (activeEl && typeof activeEl.scrollIntoView === 'function') {
-        activeEl.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      if (activeEl) {
+        const targetLeft = Math.max(0, activeEl.offsetLeft - (bar.clientWidth - activeEl.offsetWidth) / 2);
+        if (smooth && typeof bar.scrollTo === 'function') {
+          bar.scrollTo({ left: targetLeft, behavior: 'smooth' });
+        } else {
+          bar.scrollLeft = targetLeft;
+        }
       }
     }
 
@@ -1140,15 +1187,7 @@
       }
     }
 
-    function adjustMobileSearchOffset() {
-      const wrap = document.getElementById('search-wrap');
-      const bar = document.getElementById('top-tabs');
-      if (window.innerWidth <= 768) {
-        wrap.style.marginTop = Math.max(16, bar.offsetHeight - 36) + 'px';
-      } else {
-        wrap.style.marginTop = '';
-      }
-    }
+
 
     const engineBtn = document.getElementById('engine-btn');
     const dropdown = document.getElementById('engine-dropdown');
@@ -1502,14 +1541,19 @@
       }
     }
 
+    function normalizeVer(v) {
+      return String(v || '').trim().replace(/^W\//i, '').replace(/^"|"$/g, '');
+    }
+
     async function persistWallpaperCache(mode, blob, etag, thumb) {
       try {
+        const norm = normalizeVer(etag);
         if ('caches' in window && blob) {
           const cache = await caches.open(WP_CACHE_NAME);
           await cache.put('/__local_wp_' + mode, new Response(blob, {
             headers: { 'Content-Type': blob.type || 'image/jpeg' }
           }));
-          if (etag) localStorage.setItem('anime_nav_wp_ver_' + mode, etag);
+          if (norm) localStorage.setItem('anime_nav_wp_ver_' + mode, norm);
         }
         if (thumb) localStorage.setItem('anime_nav_wp_thumb_' + mode, thumb);
       } catch (_) {}
@@ -1526,12 +1570,15 @@
       } catch (_) {}
     }
 
+    let bgFadeTimer = null;
+
     function applyBgCss(isMob, cssUrl, newBlobUrl = '', thumbDataUrl = '') {
       window.__wpPainted = true;
+      clearTimeout(bgFadeTimer);
       const mode = isMob ? 'mobile' : 'pc';
       renderedBgMode = mode;
 
-      // Adopt any late-arriving boot blob so it gets revoked cleanly
+      // Adopt any late-arriving boot blob (even after 300ms race timeout) so it never leaks
       if (window.__wpBootBlobUrl) {
         const staleBoot = window.__wpBootBlobUrl;
         window.__wpBootBlobUrl = '';
@@ -1545,21 +1592,26 @@
       const nextLayerKey = activeBgLayer === 'a' ? 'b' : 'a';
       const curEl = document.getElementById('bg-' + activeBgLayer);
       const nextEl = document.getElementById('bg-' + nextLayerKey);
+      if (curEl) curEl.classList.remove('bg-top');
       if (nextEl) {
+        nextEl.style.transition = 'none';
+        nextEl.classList.remove('visible');
+        nextEl.classList.add('bg-top');
         nextEl.style.backgroundImage = `url(${JSON.stringify(cssUrl)})`;
-        // Force reflow so transition runs smoothly
         void nextEl.offsetWidth;
+        nextEl.style.transition = '';
         nextEl.classList.add('visible');
       }
-      if (curEl) curEl.classList.remove('visible');
       activeBgLayer = nextLayerKey;
 
-      if (thumbDataUrl) {
-        setTimeout(() => {
+      bgFadeTimer = setTimeout(() => {
+        if (curEl) curEl.classList.remove('visible');
+        if (thumbDataUrl) {
           const st = document.getElementById('bg-stage');
           if (st) st.style.backgroundImage = `url(${JSON.stringify(thumbDataUrl)})`;
-        }, 260);
-      }
+        }
+      }, 250);
+
       if (prevBlob && prevBlob !== newBlobUrl) {
         setTimeout(() => URL.revokeObjectURL(prevBlob), 500);
       }
@@ -1657,13 +1709,25 @@
 
     async function syncWallpaperWithConfig(cfgData) {
       if (!cfgData) return;
+      if (window.__wpBootPromise) {
+        await Promise.race([
+          window.__wpBootPromise,
+          new Promise((r) => setTimeout(r, 300)),
+        ]);
+      }
+      if (window.__wpBootBlobUrl) {
+        const bootMode = window.__wpBootMode || (window.innerWidth <= 768 ? 'mobile' : 'pc');
+        if (bootMode === 'mobile') activeBlobMobile = window.__wpBootBlobUrl;
+        else activeBlobPc = window.__wpBootBlobUrl;
+        window.__wpBootBlobUrl = '';
+      }
       const isMob = window.innerWidth <= 768;
       const mode = isMob ? 'mobile' : 'pc';
-      const serverVer = isMob ? (cfgData.wpVerMobile || '') : (cfgData.wpVerPc || '');
+      const serverVer = normalizeVer(isMob ? cfgData.wpVerMobile : cfgData.wpVerPc);
       let localVer = '';
       let hasCache = false;
       try {
-        localVer = localStorage.getItem('anime_nav_wp_ver_' + mode) || '';
+        localVer = normalizeVer(localStorage.getItem('anime_nav_wp_ver_' + mode));
         if ('caches' in window) {
           const cache = await caches.open(WP_CACHE_NAME);
           const m = await cache.match('/__local_wp_' + mode);
@@ -2011,7 +2075,6 @@
 
     let resizeTimer = null;
     window.addEventListener('resize', () => {
-      adjustMobileSearchOffset();
       clearTimeout(resizeTimer);
       resizeTimer = setTimeout(() => { switchBgForBreakpoint(); }, 180);
     });
