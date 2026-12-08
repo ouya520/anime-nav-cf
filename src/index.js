@@ -308,7 +308,7 @@ function parseThemesList(raw) {
   return list.length ? list : DEFAULT_ANIME_THEMES;
 }
 
-async function pickWallhaven(params, themes, minBytes = 0, excludeUrl = '') {
+async function pickWallhaven(params, themes, minBytes = 0, excludeUrl = '', strictMinBytes = true) {
   const sample = [...themes].sort(() => Math.random() - 0.5).slice(0, 4);
   for (const theme of [...sample, null]) {
     const q = new URLSearchParams(params);
@@ -321,7 +321,7 @@ async function pickWallhaven(params, themes, minBytes = 0, excludeUrl = '') {
       const body = await res.json();
       const items = Array.isArray(body.data) ? body.data : [];
       let valid = items.filter((it) => it.path && (it.file_size || 0) >= minBytes);
-      if (!valid.length) valid = items.filter((it) => it.path);
+      if (!valid.length && !strictMinBytes) valid = items.filter((it) => it.path);
       if (valid.length) {
         const avgFav = valid.reduce((sum, it) => sum + (it.favorites || 0), 0) / valid.length;
         let pool = valid.filter((it) => (it.favorites || 0) > avgFav);
@@ -336,9 +336,11 @@ async function pickWallhaven(params, themes, minBytes = 0, excludeUrl = '') {
 }
 
 async function pickBest(baseParams, themes, primaryAtleast, fallbackAtleast, minBytes, excludeUrl = '') {
-  const primary = await pickWallhaven({ ...baseParams, atleast: primaryAtleast }, themes, minBytes, excludeUrl);
+  const primary = await pickWallhaven({ ...baseParams, atleast: primaryAtleast }, themes, minBytes, excludeUrl, true);
   if (primary) return primary;
-  return pickWallhaven({ ...baseParams, atleast: fallbackAtleast }, themes, minBytes, excludeUrl);
+  const secondary = await pickWallhaven({ ...baseParams, atleast: fallbackAtleast }, themes, minBytes, excludeUrl, true);
+  if (secondary) return secondary;
+  return pickWallhaven({ ...baseParams, atleast: fallbackAtleast }, themes, minBytes, excludeUrl, false);
 }
 
 async function refreshWallpapers(env) {
@@ -357,8 +359,8 @@ async function refreshWallpapers(env) {
     const categories = ['010', '100', '110', '111'].includes(rawCats) ? rawCats : '010';
     const now = Date.now();
 
-    let pcUrl = await pickBest({ categories, purity: '100', sorting: 'favorites', order: 'desc', ratios: '16x9,16x10' }, themes, '3840x2160', '2560x1440', 800 * 1024, curPc);
-    let mobileUrl = await pickBest({ categories, purity: '100', sorting: 'favorites', order: 'desc', ratios: '9x16,10x16' }, themes, '1440x2560', '1080x1920', 400 * 1024, curMobile);
+    let pcUrl = await pickBest({ categories, purity: '100', sorting: 'favorites', order: 'desc', ratios: '16x9,16x10' }, themes, '3840x2160', '2560x1440', 1200 * 1024, curPc);
+    let mobileUrl = await pickBest({ categories, purity: '100', sorting: 'favorites', order: 'desc', ratios: '9x16,10x16' }, themes, '1440x2560', '1080x1920', 600 * 1024, curMobile);
 
     if (!pcUrl && !curPc && pcHist.length) pcUrl = pcHist[0];
     if (!mobileUrl && !curMobile && mobileHist.length) mobileUrl = mobileHist[0];

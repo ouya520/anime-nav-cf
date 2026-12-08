@@ -321,8 +321,9 @@
       position: fixed;
       inset: 0;
       z-index: 100;
-      background: rgba(0, 0, 0, 0.55);
-      backdrop-filter: blur(6px);
+      background: rgba(2, 6, 23, 0.52);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
       display: none;
       align-items: center;
       justify-content: center;
@@ -331,47 +332,103 @@
     #modal-mask.open { display: flex; }
     .modal-box {
       width: 100%;
-      max-width: 520px;
-      max-height: 80vh;
-      overflow-y: auto;
-      background: #1e293b;
-      border: 1px solid #334155;
-      border-radius: 14px;
-      padding: 20px;
+      max-width: 540px;
+      max-height: 82vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      background: rgba(15, 23, 42, 0.76);
+      backdrop-filter: blur(22px) saturate(140%);
+      -webkit-backdrop-filter: blur(22px) saturate(140%);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 18px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
       color: #f8fafc;
     }
     .modal-head {
+      flex: none;
       display: flex;
       justify-content: space-between;
       align-items: center;
-      margin-bottom: 16px;
+      padding: 16px 20px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+      background: rgba(15, 23, 42, 0.35);
     }
-    .modal-head h3 { margin: 0; font-size: 16px; }
-    .modal-close { background: transparent; border: none; color: #94a3b8; font-size: 20px; cursor: pointer; }
+    .modal-head h3 { margin: 0; font-size: 16px; font-weight: 600; letter-spacing: 0.02em; }
+    .modal-close {
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: rgba(255, 255, 255, 0.06);
+      color: rgba(248, 250, 252, 0.78);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+    }
+    .modal-close:hover {
+      background: rgba(239, 68, 68, 0.25);
+      border-color: rgba(248, 113, 113, 0.45);
+      color: #ffffff;
+    }
+    .modal-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 20px 20px;
+      scrollbar-width: thin;
+      scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+    }
+    .modal-body::-webkit-scrollbar { width: 6px; }
+    .modal-body::-webkit-scrollbar-track { background: transparent; }
+    .modal-body::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.35); border-radius: 9999px; }
+    .modal-body::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.6); }
+    .modal-card {
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-radius: 12px;
+      padding: 14px;
+      margin-bottom: 14px;
+    }
+    .modal-card:last-child { margin-bottom: 0; }
+    .modal-card h4 { margin: 0 0 12px 0; font-size: 13px; font-weight: 600; color: rgba(226, 232, 240, 0.92); letter-spacing: 0.02em; }
     .group-row {
       display: flex;
       gap: 8px;
       align-items: center;
       margin-bottom: 8px;
     }
+    .group-row:last-child { margin-bottom: 0; }
     .group-row input {
       flex: 1;
-      padding: 7px 10px;
-      border-radius: 8px;
-      border: 1px solid #334155;
-      background: #0f172a;
+      padding: 8px 11px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: rgba(15, 23, 42, 0.55);
       color: #f8fafc;
+      font-size: 13px;
+      outline: none;
+      transition: border-color 0.18s ease, box-shadow 0.18s ease;
+    }
+    .group-row input:focus {
+      border-color: rgba(96, 165, 250, 0.7);
+      box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.25);
     }
     .btn-sm {
-      padding: 7px 12px;
-      border-radius: 8px;
-      border: none;
+      padding: 8px 13px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
       cursor: pointer;
       font-size: 12px;
+      font-weight: 500;
       color: #fff;
-      background: #3b82f6;
+      background: rgba(59, 130, 246, 0.85);
+      transition: background 0.18s ease, transform 0.15s ease;
     }
-    .btn-del { background: #dc2626; }
+    .btn-sm:hover { background: rgba(59, 130, 246, 1); }
+    .btn-del { background: rgba(220, 38, 38, 0.82); }
+    .btn-del:hover { background: rgba(220, 38, 38, 1); }
 
 
     #search-results {
@@ -436,13 +493,19 @@
     .wp-field label { display: block; font-size: 12px; color: #94a3b8; margin-bottom: 4px; }
     .wp-field input, .wp-field select, .wp-field textarea {
       width: 100%;
-      padding: 7px 10px;
-      border-radius: 8px;
-      border: 1px solid #334155;
-      background: #0f172a;
+      padding: 8px 11px;
+      border-radius: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: rgba(15, 23, 42, 0.55);
       color: #f8fafc;
       font-size: 13px;
       font-family: inherit;
+      outline: none;
+      transition: border-color 0.18s ease, box-shadow 0.18s ease;
+    }
+    .wp-field input:focus, .wp-field select:focus, .wp-field textarea:focus {
+      border-color: rgba(96, 165, 250, 0.7);
+      box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.25);
     }
     .wp-field textarea { min-height: 58px; resize: vertical; }
     #wp-refresh-btn.spinning svg { animation: wpSpin 0.8s linear infinite; }
@@ -529,54 +592,61 @@
   <div id="modal-mask">
     <div class="modal-box">
       <div class="modal-head">
-        <h3>分组管理</h3>
-        <button id="modal-close" class="modal-close" type="button">&times;</button>
+        <h3>设置与管理</h3>
+        <button id="modal-close" class="modal-close" title="关闭 (Esc)" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
       </div>
-      <div id="group-list"></div>
-      <div class="group-row" style="margin-top: 12px;">
-        <input id="new-group-title" type="text" placeholder="新分组名称" />
-        <button id="add-group-btn" class="btn-sm" type="button">添加分组</button>
-      </div>
-      <div class="modal-section">
-        <h4>书签导入与备份</h4>
-        <div class="io-actions">
-          <button id="import-html-btn" class="btn-sm" type="button">导入浏览器书签 (HTML)</button>
-          <button id="import-json-btn" class="btn-sm" type="button">导入 JSON 备份</button>
-          <button id="export-json-btn" class="btn-sm" style="background:#0f766e;" type="button">导出 JSON 备份</button>
-          <button id="export-html-btn" class="btn-sm" style="background:#0f766e;" type="button">导出浏览器书签 (HTML)</button>
-          <input id="import-html-file" type="file" accept=".html,.htm" class="hidden" />
-          <input id="import-json-file" type="file" accept=".json" class="hidden" />
+      <div class="modal-body">
+        <div class="modal-card">
+          <h4>分组管理</h4>
+          <div id="group-list"></div>
+          <div class="group-row" style="margin-top: 10px;">
+            <input id="new-group-title" type="text" placeholder="新分组名称" />
+            <button id="add-group-btn" class="btn-sm" type="button">添加分组</button>
+          </div>
         </div>
-        <div id="io-status" class="io-status"></div>
-      </div>
-      <div class="modal-section">
-        <h4>壁纸设置</h4>
-        <div class="wp-field">
-          <label for="wp-cat">壁纸类型（Wallhaven）</label>
-          <select id="wp-cat">
-            <option value="010">仅动漫（默认）</option>
-            <option value="100">风景 / 综合</option>
-            <option value="110">动漫 + 风景综合</option>
-            <option value="111">全部</option>
-          </select>
+        <div class="modal-card">
+          <h4>书签导入与备份</h4>
+          <div class="io-actions">
+            <button id="import-html-btn" class="btn-sm" type="button">导入浏览器书签 (HTML)</button>
+            <button id="import-json-btn" class="btn-sm" type="button">导入 JSON 备份</button>
+            <button id="export-json-btn" class="btn-sm" style="background:rgba(15,118,110,0.88);" type="button">导出 JSON 备份</button>
+            <button id="export-html-btn" class="btn-sm" style="background:rgba(15,118,110,0.88);" type="button">导出浏览器书签 (HTML)</button>
+            <input id="import-html-file" type="file" accept=".html,.htm" class="hidden" />
+            <input id="import-json-file" type="file" accept=".json" class="hidden" />
+          </div>
+          <div id="io-status" class="io-status"></div>
         </div>
-        <div class="wp-field">
-          <label for="wp-themes">自定义关键词（逗号或换行分隔，留空用默认 15 个热门日漫）</label>
-          <textarea id="wp-themes" placeholder='例如：cyberpunk, landscape, "Your Name"'></textarea>
+        <div class="modal-card">
+          <h4>壁纸设置</h4>
+          <div class="wp-field">
+            <label for="wp-cat">壁纸类型（Wallhaven）</label>
+            <select id="wp-cat">
+              <option value="010">仅动漫（默认）</option>
+              <option value="100">风景 / 综合</option>
+              <option value="110">动漫 + 风景综合</option>
+              <option value="111">全部</option>
+            </select>
+          </div>
+          <div class="wp-field">
+            <label for="wp-themes">自定义关键词（逗号或换行分隔，留空用默认 15 个热门日漫）</label>
+            <textarea id="wp-themes" placeholder='例如：cyberpunk, landscape, "Your Name"'></textarea>
+          </div>
+          <div class="wp-field">
+            <label for="wp-custom-pc">固定桌面壁纸外链（可选，填了将锁定此图）</label>
+            <input id="wp-custom-pc" type="url" placeholder="https://..." />
+          </div>
+          <div class="wp-field">
+            <label for="wp-custom-mobile">固定手机壁纸外链（可选，留空自动换图）</label>
+            <input id="wp-custom-mobile" type="url" placeholder="https://..." />
+          </div>
+          <div class="io-actions">
+            <button id="wp-save-btn" class="btn-sm" type="button">保存设置</button>
+            <button id="wp-save-refresh-btn" class="btn-sm" style="background:rgba(15,118,110,0.88);" type="button">保存并立即换图</button>
+          </div>
+          <div id="wp-status" class="io-status"></div>
         </div>
-        <div class="wp-field">
-          <label for="wp-custom-pc">固定桌面壁纸外链（可选，填了将锁定此图）</label>
-          <input id="wp-custom-pc" type="url" placeholder="https://..." />
-        </div>
-        <div class="wp-field">
-          <label for="wp-custom-mobile">固定手机壁纸外链（可选，留空自动换图）</label>
-          <input id="wp-custom-mobile" type="url" placeholder="https://..." />
-        </div>
-        <div class="io-actions">
-          <button id="wp-save-btn" class="btn-sm" type="button">保存设置</button>
-          <button id="wp-save-refresh-btn" class="btn-sm" style="background:#0f766e;" type="button">保存并立即换图</button>
-        </div>
-        <div id="wp-status" class="io-status"></div>
       </div>
     </div>
   </div>
@@ -970,6 +1040,7 @@
       modal.classList.add('open');
     };
     document.getElementById('modal-close').onclick = () => modal.classList.remove('open');
+    modal.addEventListener('click', (e) => { if (e.target === modal) modal.classList.remove('open'); });
     document.getElementById('add-group-btn').onclick = async () => {
       const inp = document.getElementById('new-group-title');
       if (!inp.value.trim()) return;
