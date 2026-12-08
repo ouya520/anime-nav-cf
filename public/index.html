@@ -505,22 +505,22 @@
       padding: 4px 6px;
     }
     .btn-sm {
-      padding: 8px 13px;
+      width: 100%;
+      padding: 9px 12px;
       border-radius: 10px;
-      border: 1px solid rgba(147, 197, 253, 0.35);
+      border: 1px solid rgba(255, 255, 255, 0.18);
       cursor: pointer;
-      font-size: 12px;
+      font-size: 12.5px;
       font-weight: 500;
-      color: #ffffff;
-      background: rgba(59, 130, 246, 0.45);
+      color: rgba(255, 255, 255, 0.94);
+      background: rgba(255, 255, 255, 0.08);
       backdrop-filter: blur(6px);
       -webkit-backdrop-filter: blur(6px);
-      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.65);
-      transition: background 0.18s ease, border-color 0.18s ease;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.75);
+      transition: background 0.18s ease, border-color 0.18s ease, transform 0.15s ease;
     }
-    .btn-sm:hover { background: rgba(59, 130, 246, 0.85); border-color: rgba(147, 197, 253, 0.75); }
-    .btn-del { background: rgba(220, 38, 38, 0.42); border-color: rgba(252, 165, 165, 0.35); }
-    .btn-del:hover { background: rgba(220, 38, 38, 0.85); border-color: rgba(252, 165, 165, 0.75); }
+    .btn-sm:hover { background: rgba(59, 130, 246, 0.38); border-color: rgba(147, 197, 253, 0.65); color: #ffffff; }
+    .btn-sm.btn-accent:hover { background: rgba(20, 184, 166, 0.38); border-color: rgba(94, 234, 212, 0.65); color: #ffffff; }
 
 
     #search-results {
@@ -589,15 +589,22 @@
       width: 100%;
       padding: 8px 11px;
       border-radius: 10px;
-      border: 1px solid rgba(255, 255, 255, 0.22);
-      background: rgba(15, 23, 42, 0.34);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(255, 255, 255, 0.06);
       backdrop-filter: blur(6px);
       -webkit-backdrop-filter: blur(6px);
       color: #ffffff;
       font-size: 13px;
       font-family: inherit;
       outline: none;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
       transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+    }
+    .wp-field input::placeholder, .wp-field textarea::placeholder { color: rgba(255, 255, 255, 0.45); }
+    .wp-field input:focus, .wp-field select:focus, .wp-field textarea:focus {
+      background: rgba(15, 23, 42, 0.38);
+      border-color: rgba(96, 165, 250, 0.72);
+      box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.25);
     }
     .wp-field select option { background: #0f172a; color: #ffffff; }
     .wp-field input:focus, .wp-field select:focus, .wp-field textarea:focus {
@@ -614,7 +621,7 @@
       border-top: 1px solid #334155;
     }
     .modal-section h4 { margin: 0 0 10px 0; font-size: 14px; color: #e2e8f0; }
-    .io-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+    .io-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     .io-status { margin-top: 8px; font-size: 12px; color: #93c5fd; min-height: 16px; }
 
     .hidden { display: none !important; }
@@ -719,8 +726,8 @@
           <div class="io-actions">
             <button id="import-html-btn" class="btn-sm" type="button">导入浏览器书签 (HTML)</button>
             <button id="import-json-btn" class="btn-sm" type="button">导入 JSON 备份</button>
-            <button id="export-json-btn" class="btn-sm" style="background:rgba(15,118,110,0.88);" type="button">导出 JSON 备份</button>
-            <button id="export-html-btn" class="btn-sm" style="background:rgba(15,118,110,0.88);" type="button">导出浏览器书签 (HTML)</button>
+            <button id="export-html-btn" class="btn-sm btn-accent" type="button">导出浏览器书签 (HTML)</button>
+            <button id="export-json-btn" class="btn-sm btn-accent" type="button">导出 JSON 备份</button>
             <input id="import-html-file" type="file" accept=".html,.htm" class="hidden" />
             <input id="import-json-file" type="file" accept=".json" class="hidden" />
           </div>
@@ -751,7 +758,7 @@
           </div>
           <div class="io-actions">
             <button id="wp-save-btn" class="btn-sm" type="button">保存设置</button>
-            <button id="wp-save-refresh-btn" class="btn-sm" style="background:rgba(15,118,110,0.88);" type="button">保存并立即换图</button>
+            <button id="wp-save-refresh-btn" class="btn-sm btn-accent" type="button">保存并立即换图</button>
           </div>
           <div id="wp-status" class="io-status"></div>
         </div>
