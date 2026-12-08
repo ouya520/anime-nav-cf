@@ -56,7 +56,7 @@ BRAND_NAME = "我的动漫导航"
 - **Cloudflare D1**：每天 5,000,000 次读、100,000 次写、5 GB 免费存储。
 - 个人日常使用完全在免费额度内，无需绑卡付费。
 
-- ## 致谢与代码来源
+## 致谢与代码来源
 
 - **灵感与接口兼容来源**：本项目的交互风格与接口设计参考并兼容开源导航面板 [Sun-Panel](https://github.com/hslr-s/sun-panel)，衷心感谢原作者 [@hslr-s](https://github.com/hslr-s) 的优秀创意与开源贡献。本项目基于其使用体验面向 Cloudflare Workers + D1 无服务器架构进行了独立重写与轻量化定制。
 - **壁纸与基础设施**：感谢 [Wallhaven](https://wallhaven.cc/) 提供的高清动漫壁纸接口，以及 Cloudflare 提供的 Workers 与 D1 免费额度支持。

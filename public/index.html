@@ -27,6 +27,7 @@
       background-size: cover;
       background-position: center;
       background-repeat: no-repeat;
+      will-change: transform;
     }
 
     #top-tabs {
@@ -489,6 +490,8 @@
       transition: opacity 0.2s ease, background 0.2s ease, transform 0.2s ease;
     }
     .wp-btn:hover { opacity: 1; background: rgba(15, 23, 42, 0.58); }
+    .wp-btn.liked { opacity: 1; color: #4ade80; border-color: rgba(74, 222, 128, 0.55); background: rgba(22, 101, 52, 0.45); }
+    .wp-btn.disliked { opacity: 1; color: #f87171; border-color: rgba(248, 113, 113, 0.55); }
     .wp-field { margin-bottom: 10px; }
     .wp-field label { display: block; font-size: 12px; color: #94a3b8; margin-bottom: 4px; }
     .wp-field input, .wp-field select, .wp-field textarea {
@@ -566,6 +569,12 @@
       <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M3 3h8v8H3V3zm10 0h8v8h-8V3zM3 13h8v8H3v-8zm10 0h8v8h-8v-8z"/></svg>
     </button>
     <div id="wp-controls">
+      <button id="wp-like-btn" class="wp-btn" title="喜欢这张壁纸（提高同类主题权重）" type="button">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3H14z"/><path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>
+      </button>
+      <button id="wp-dislike-btn" class="wp-btn" title="不喜欢（拉黑此图并立刻换下一张）" type="button">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3H10z"/><path d="M17 2h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17"/></svg>
+      </button>
       <button id="wp-prev-btn" class="wp-btn" title="上一张壁纸" type="button">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
       </button>
@@ -1050,10 +1059,25 @@
       renderGroupModal();
     };
 
+    function preloadAndSwapBg() {
+      return new Promise((resolve) => {
+        const ts = Date.now();
+        const isMob = window.innerWidth <= 768;
+        const pcUrl = `/api/wallpaper?type=pc&t=${ts}`;
+        const mobUrl = `/api/wallpaper?type=mobile&t=${ts}`;
+        const preload = new Image();
+        const apply = () => {
+          document.documentElement.style.setProperty('--bg-url', `url('${pcUrl}')`);
+          document.documentElement.style.setProperty('--bg-url-mobile', `url('${mobUrl}')`);
+          resolve();
+        };
+        preload.onload = apply;
+        preload.onerror = apply;
+        preload.src = isMob ? mobUrl : pcUrl;
+      });
+    }
     function reloadWallpaperBg() {
-      const ts = Date.now();
-      document.documentElement.style.setProperty('--bg-url', `url('/api/wallpaper?type=pc&t=${ts}')`);
-      document.documentElement.style.setProperty('--bg-url-mobile', `url('/api/wallpaper?type=mobile&t=${ts}')`);
+      return preloadAndSwapBg();
     }
 
     const wpRefreshBtn = document.getElementById('wp-refresh-btn');
@@ -1074,9 +1098,38 @@
     wpPrevBtn.onclick = async () => {
       try {
         await api('/api/panel/wallpaper/prev');
-        reloadWallpaperBg();
+        await reloadWallpaperBg();
       } catch (err) {
         alert(err.message || '暂无上一张壁纸记录');
+      }
+    };
+
+    const wpLikeBtn = document.getElementById('wp-like-btn');
+    wpLikeBtn.onclick = async () => {
+      try {
+        const type = window.innerWidth <= 768 ? 'mobile' : 'pc';
+        await api('/api/panel/wallpaper/feedback', { action: 'like', type });
+        wpLikeBtn.classList.add('liked');
+        setTimeout(() => wpLikeBtn.classList.remove('liked'), 1200);
+      } catch (err) {
+        alert(err.message || '反馈失败');
+      }
+    };
+
+    const wpDislikeBtn = document.getElementById('wp-dislike-btn');
+    wpDislikeBtn.onclick = async () => {
+      if (wpRefreshBtn.classList.contains('spinning')) return;
+      wpDislikeBtn.classList.add('disliked');
+      wpRefreshBtn.classList.add('spinning');
+      try {
+        const type = window.innerWidth <= 768 ? 'mobile' : 'pc';
+        await api('/api/panel/wallpaper/feedback', { action: 'dislike', type });
+        await reloadWallpaperBg();
+      } catch (err) {
+        alert(err.message || '切换壁纸失败');
+      } finally {
+        wpRefreshBtn.classList.remove('spinning');
+        wpDislikeBtn.classList.remove('disliked');
       }
     };
 
