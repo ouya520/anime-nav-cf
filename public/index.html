@@ -61,6 +61,20 @@
     #bg-scrim {
       z-index: 3;
       background-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.34) 0%, rgba(0, 0, 0, 0) 22%);
+      transition: opacity 0.22s ease;
+    }
+    #top-tabs, #manage-btn, #main-view {
+      transition: opacity 0.22s ease;
+    }
+    html.wp-pure, html.wp-pure body {
+      overflow: hidden;
+    }
+    html.wp-pure #bg-scrim,
+    html.wp-pure #top-tabs,
+    html.wp-pure #manage-btn,
+    html.wp-pure #main-view {
+      opacity: 0;
+      pointer-events: none;
     }
     #login-view, #app-view {
       position: relative;
@@ -622,6 +636,18 @@
     .wp-btn:hover { opacity: 1; background: rgba(15, 23, 42, 0.58); }
     .wp-btn.liked { opacity: 1; color: #fb7185; border-color: rgba(251, 113, 133, 0.72); background: rgba(225, 29, 72, 0.34); box-shadow: 0 0 12px rgba(244, 63, 94, 0.38); }
     .wp-btn.disliked { opacity: 1; color: #f87171; border-color: rgba(248, 113, 113, 0.55); }
+    .wp-pure-only { display: none; }
+    html.wp-pure .wp-pure-only { display: flex; }
+    html.wp-pure #wp-pure-btn { opacity: 0.92; color: #60a5fa; border-color: rgba(96, 165, 250, 0.65); background: rgba(37, 99, 235, 0.34); }
+    #wp-controls { transition: opacity 0.3s ease; }
+    html.wp-pure.wp-pure-idle { cursor: none; }
+    html.wp-pure.wp-pure-idle #wp-controls { opacity: 0.08; }
+    html.wp-pure #wp-controls:hover { opacity: 1; }
+    @media (hover: none), (pointer: coarse) {
+      html.wp-pure #wp-controls,
+      html.wp-pure.wp-pure-idle #wp-controls { opacity: 0.32; }
+      html.wp-pure.wp-pure-idle { cursor: auto; }
+    }
     .wp-field { margin-bottom: 10px; }
     .wp-field label { display: block; font-size: 12px; color: rgba(255, 255, 255, 0.9); text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85); margin-bottom: 4px; }
     .wp-field input, .wp-field select, .wp-field textarea {
@@ -821,6 +847,15 @@
       <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M3 3h8v8H3V3zm10 0h8v8h-8V3zM3 13h8v8H3v-8zm10 0h8v8h-8v-8z"/></svg>
     </button>
     <div id="wp-controls">
+      <button id="wp-download-btn" class="wp-btn wp-pure-only" title="下载当前原图" type="button">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      </button>
+      <button id="wp-fullscreen-btn" class="wp-btn wp-pure-only" title="全屏查看 (F)" type="button">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+      </button>
+      <button id="wp-pure-btn" class="wp-btn" title="图片纯享模式 (P)" type="button">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+      </button>
       <button id="wp-like-btn" class="wp-btn" title="喜欢这张壁纸（提高同类主题权重）" type="button">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3H14z"/><path d="M7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>
       </button>
@@ -1069,6 +1104,7 @@
     }
 
     function showLogin() {
+      if (typeof setPureMode === 'function') setPureMode(false);
       clearGroupsCache();
       groupsData = [];
       if (typeof closeSearchResults === 'function') closeSearchResults();
@@ -1333,6 +1369,23 @@
         return;
       }
       if (modal.classList.contains('open')) return;
+      const inPure = document.documentElement.classList.contains('wp-pure');
+      if (inPure) {
+        if (e.key === 'Escape' || (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'p')) {
+          e.preventDefault();
+          if (typeof setPureMode === 'function') setPureMode(false);
+        } else if (e.key === 'ArrowRight' || e.key === ' ') {
+          e.preventDefault();
+          document.getElementById('wp-refresh-btn').click();
+        } else if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          document.getElementById('wp-prev-btn').click();
+        } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'f') {
+          e.preventDefault();
+          if (typeof togglePureFullscreen === 'function') togglePureFullscreen();
+        }
+        return;
+      }
       const activeTag = document.activeElement ? document.activeElement.tagName : '';
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -1341,6 +1394,9 @@
       } else if (e.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag)) {
         e.preventDefault();
         searchInput.focus();
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'p' && !['INPUT', 'TEXTAREA', 'SELECT'].includes(activeTag)) {
+        e.preventDefault();
+        if (typeof setPureMode === 'function') setPureMode(true);
       }
     });
     document.getElementById('search-submit').onclick = doSearch;
@@ -2230,10 +2286,129 @@
       ioStatus.textContent = '已导出浏览器通用 HTML 书签文件';
     };
 
+    const wpPureBtn = document.getElementById('wp-pure-btn');
+    const wpDownloadBtn = document.getElementById('wp-download-btn');
+    const wpFullscreenBtn = document.getElementById('wp-fullscreen-btn');
+    const EYE_OPEN_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+    const EYE_OFF_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>';
+    const FS_ENTER_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
+    const FS_EXIT_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
+
+    let pureIdleTimer = null;
+    const isCoarsePointer = () => Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+
+    function schedulePureIdle() {
+      clearTimeout(pureIdleTimer);
+      document.documentElement.classList.remove('wp-pure-idle');
+      if (!document.documentElement.classList.contains('wp-pure') || isCoarsePointer()) return;
+      pureIdleTimer = setTimeout(() => {
+        if (document.documentElement.classList.contains('wp-pure')) {
+          document.documentElement.classList.add('wp-pure-idle');
+        }
+      }, 2000);
+    }
+
+    function setPureMode(on) {
+      const next = Boolean(on);
+      document.documentElement.classList.toggle('wp-pure', next);
+      clearTimeout(pureIdleTimer);
+      document.documentElement.classList.remove('wp-pure-idle');
+      if (wpPureBtn) {
+        wpPureBtn.innerHTML = next ? EYE_OFF_SVG : EYE_OPEN_SVG;
+        wpPureBtn.title = next ? '退出纯享模式 (Esc / P / 双击空白)' : '图片纯享模式 (P)';
+      }
+      if (next) {
+        closeSearchResults();
+        dropdown.classList.remove('open');
+        if (document.activeElement && typeof document.activeElement.blur === 'function') {
+          document.activeElement.blur();
+        }
+        schedulePureIdle();
+      } else if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+        document.exitFullscreen().catch(() => {});
+      }
+    }
+
+    function togglePureFullscreen() {
+      if (!document.documentElement.requestFullscreen) return;
+      if (document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+      } else {
+        document.documentElement.requestFullscreen().catch(() => {});
+      }
+    }
+
+    if (wpFullscreenBtn) {
+      if (!document.documentElement.requestFullscreen) {
+        wpFullscreenBtn.classList.add('hidden');
+      } else {
+        wpFullscreenBtn.onclick = togglePureFullscreen;
+        document.addEventListener('fullscreenchange', () => {
+          const active = Boolean(document.fullscreenElement);
+          wpFullscreenBtn.innerHTML = active ? FS_EXIT_SVG : FS_ENTER_SVG;
+          wpFullscreenBtn.title = active ? '退出全屏 (F)' : '全屏查看 (F)';
+        });
+      }
+    }
+
+    if (wpPureBtn) {
+      wpPureBtn.onclick = () => setPureMode(!document.documentElement.classList.contains('wp-pure'));
+    }
+
+    let downloadingWp = false;
+    if (wpDownloadBtn) {
+      wpDownloadBtn.onclick = async () => {
+        if (downloadingWp) return;
+        downloadingWp = true;
+        try {
+          const mode = window.innerWidth <= 768 ? 'mobile' : 'pc';
+          let blob = null;
+          if ('caches' in window) {
+            try {
+              const cache = await caches.open(WP_CACHE_NAME);
+              const cached = await cache.match('/__local_wp_' + mode);
+              if (cached) blob = await cached.blob();
+            } catch (_) {}
+          }
+          if (!blob) {
+            const res = await fetch(`/api/wallpaper?type=${mode}&t=${Date.now()}`, { cache: 'no-store' });
+            if (!res.ok) throw new Error('获取原图失败');
+            blob = await res.blob();
+          }
+          const mime = (blob.type || '').toLowerCase();
+          const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
+          const pad = (n) => String(n).padStart(2, '0');
+          const d = new Date();
+          const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+          const dlUrl = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = dlUrl;
+          a.download = `wallpaper-${mode}-${stamp}.${ext}`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(dlUrl), 1000);
+          showToast('已开始下载当前原图');
+        } catch (err) {
+          showToast(err.message || '下载原图失败');
+        } finally {
+          downloadingWp = false;
+        }
+      };
+    }
+
+    document.addEventListener('mousemove', () => {
+      if (document.documentElement.classList.contains('wp-pure')) schedulePureIdle();
+    }, { passive: true });
+
+    document.addEventListener('dblclick', (e) => {
+      if (!document.documentElement.classList.contains('wp-pure')) return;
+      if (e.target.closest('#wp-controls') || e.target.closest('#modal-mask')) return;
+      setPureMode(false);
+    });
+
     let swipeStartX = 0, swipeStartY = 0, swipeTracking = false;
     document.addEventListener('touchstart', (e) => {
       if (!e.touches || e.touches.length !== 1) return;
-      if (e.target.closest('#top-tabs') || e.target.closest('#search-wrap') || e.target.closest('#modal-mask') || e.target.closest('#login-view')) {
+      if (e.target.closest('#top-tabs') || e.target.closest('#search-wrap') || e.target.closest('#modal-mask') || e.target.closest('#login-view') || e.target.closest('#wp-controls')) {
         swipeTracking = false;
         return;
       }
@@ -2248,6 +2423,11 @@
       const dx = e.changedTouches[0].clientX - swipeStartX;
       const dy = e.changedTouches[0].clientY - swipeStartY;
       if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+      if (document.documentElement.classList.contains('wp-pure')) {
+        if (dx < 0) wpRefreshBtn.click();
+        else wpPrevBtn.click();
+        return;
+      }
       const tabs = Array.from(document.querySelectorAll('#top-tabs .top-tab'));
       if (tabs.length < 2) return;
       let curIdx = tabs.findIndex((t) => t.classList.contains('active'));
