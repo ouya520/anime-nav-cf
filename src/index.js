@@ -599,7 +599,53 @@ function normalizeWallpaperUrl(raw) {
   }
 }
 
-function selectBucketedBatch(items, cfg, themeLabel, seenSet, blacklistSet, maxPick = 10) {
+const WP_SEEN_HOT_LIMIT = 30;
+const WP_SEEN_FPS_LIMIT = 600;
+const WP_WH_TOPRANGES = ['1M', '3M', '6M', '1y'];
+
+function wallpaperDedupKey(rawUrl, md5Hint = '') {
+  const hint = String(md5Hint || '').trim().toLowerCase();
+  if (/^[a-f0-9]{32}$/.test(hint)) return 'md5:' + hint;
+  const u = normalizeWallpaperUrl(rawUrl) || String(rawUrl || '').trim();
+  if (!u) return '';
+  const whM = u.match(/wallhaven-([a-z0-9]+)\./i);
+  if (whM) return 'wh:' + whM[1].toLowerCase();
+  const md5M = u.match(/(?:^|[\/%_\s-])([a-f0-9]{32})(?:$|[\/%_\s.-])/i);
+  if (md5M) return 'md5:' + md5M[1].toLowerCase();
+  return u;
+}
+
+function makeDedupSet(items) {
+  const s = new Set();
+  for (const item of (items || [])) {
+    const u = typeof item === 'string' ? item : (item && item.url ? item.url : '');
+    if (!u) continue;
+    s.add(u);
+    const k = wallpaperDedupKey(u);
+    if (k) s.add(k);
+  }
+  return s;
+}
+
+function hasInDedupSet(set, url, md5Hint = '') {
+  if (!set || !set.size) return false;
+  if (url && set.has(url)) return true;
+  const k = wallpaperDedupKey(url, md5Hint);
+  return Boolean(k && set.has(k));
+}
+
+function pushSeenHot(seenArr, url) {
+  if (!url) return seenArr.slice(0, WP_SEEN_HOT_LIMIT);
+  return [url, ...seenArr.filter((u) => u && u !== url)].slice(0, WP_SEEN_HOT_LIMIT);
+}
+
+function pushSeenFps(fpsArr, url, md5Hint = '') {
+  const k = wallpaperDedupKey(url, md5Hint);
+  if (!k) return fpsArr.slice(0, WP_SEEN_FPS_LIMIT);
+  return [k, ...fpsArr.filter((x) => x && x !== k)].slice(0, WP_SEEN_FPS_LIMIT);
+}
+
+function selectBucketedBatch(items, cfg, themeLabel, seenSet, blacklistSet, maxPick = 7) {
   const picked = [];
   const used = new Set();
 
@@ -607,8 +653,11 @@ function selectBucketedBatch(items, cfg, themeLabel, seenSet, blacklistSet, maxP
     if (picked.length >= maxPick) break;
     const bucket = [];
     for (const it of items) {
-      if (!it || !it.path || used.has(it.path)) continue;
-      if (blacklistSet && blacklistSet.has(it.path)) continue;
+      if (!it || !it.path) continue;
+      const dk = wallpaperDedupKey(it.path, it.md5);
+      if (used.has(it.path) || (dk && used.has(dk))) continue;
+      if (hasInDedupSet(blacklistSet, it.path, it.md5)) continue;
+      if (hasInDedupSet(seenSet, it.path, it.md5)) continue;
       const w = Number(it.dimension_x || 0);
       const h = Number(it.dimension_y || 0);
       const size = Number(it.file_size || 0);
@@ -623,43 +672,51 @@ function selectBucketedBatch(items, cfg, themeLabel, seenSet, blacklistSet, maxP
       bucket.push(it);
     }
     if (!bucket.length) continue;
-    const unseen = seenSet && seenSet.size ? bucket.filter((it) => !seenSet.has(it.path)) : bucket;
-    const src = unseen.length ? unseen : bucket;
-    src.sort((a, b) => (b.favorites || 0) - (a.favorites || 0));
-    const topHalf = src.slice(0, Math.max(1, Math.ceil(src.length / 2)));
-    const pool = shuffleArr(topHalf);
+    bucket.sort((a, b) => (b.favorites || 0) - (a.favorites || 0));
+    const cut = Math.max(1, Math.ceil(bucket.length * 0.6));
+    const pool = [...shuffleArr(bucket.slice(0, cut)), ...shuffleArr(bucket.slice(cut))];
     for (const it of pool) {
       if (picked.length >= maxPick) break;
+      const dk = wallpaperDedupKey(it.path, it.md5);
       used.add(it.path);
+      if (dk) used.add(dk);
       picked.push({ url: it.path, theme: themeLabel || '' });
     }
   }
   return picked;
 }
 
-async function fetchWallhavenTiered(cfg, categories, themes, weights, seenArr, seenSet, blacklistSet, deadline) {
-  const randTheme = pickWeightedTheme(themes, weights);
-  const useToplist = Math.random() < 0.45;
+async function fetchWallhavenTiered(cfg, kindKey, categories, themes, weights, hasCustomThemes, cursors, seenSet, blacklistSet, deadline) {
+  const cKey = `${kindKey}_wh`;
+  const curPage = Math.max(1, Number(cursors[cKey] || 1));
+  const useGeneralOnly = kindKey === 'mobile' && !hasCustomThemes;
+  const randTheme = useGeneralOnly ? null : pickWeightedTheme(themes, weights);
+  const r = Math.random();
+  const sortMode = r < 0.35 ? 'toplist' : (r < 0.80 ? 'favorites' : 'random');
+  const tryThemes = useGeneralOnly ? [null] : [randTheme, null];
   let lastWarning = '';
   let hitRateLimit = false;
   let transientFail = false;
 
-  for (const theme of [randTheme, null]) {
+  for (const theme of tryThemes) {
     const rem = deadline - Date.now();
     if (rem < 2000) break;
-    const cap = theme ? (useToplist ? 2 : 4) : (useToplist ? 4 : 8);
-    const maxPage = Math.min(cap, Math.max(1, 1 + Math.floor(seenArr.length / 40)));
-    const page = String(1 + Math.floor(Math.random() * maxPage));
+    // Only use random sorting on general pool (no narrow single-theme query) with fixed page=1
+    const effSort = (sortMode === 'random' && !theme) ? 'random' : (sortMode === 'random' ? 'favorites' : sortMode);
+    const maxCap = theme ? 6 : 15;
+    const reqPage = effSort === 'random' ? 1 : (((curPage - 1) % maxCap) + 1);
     const q = new URLSearchParams({
       categories,
       purity: '100',
       atleast: cfg.atleast,
       ratios: cfg.ratios,
-      sorting: useToplist ? 'toplist' : 'favorites',
+      sorting: effSort,
       order: 'desc',
-      page,
+      page: String(reqPage),
     });
-    if (useToplist) q.set('topRange', '1y');
+    if (effSort === 'toplist') {
+      q.set('topRange', WP_WH_TOPRANGES[Math.floor(Math.random() * WP_WH_TOPRANGES.length)]);
+    }
     if (theme) q.set('q', theme);
 
     try {
@@ -690,7 +747,12 @@ async function fetchWallhavenTiered(cfg, categories, themes, weights, seenArr, s
         lastWarning = 'Wallhaven JSON 异常';
         break;
       }
+      const lastPage = Math.max(1, Math.min(maxCap, Number(body && body.meta && body.meta.last_page) || maxCap));
+      if (effSort !== 'random') {
+        cursors[cKey] = reqPage >= lastPage ? 1 : (reqPage + 1);
+      }
       if (!items.length) {
+        if (effSort !== 'random') cursors[cKey] = 1;
         lastWarning = 'Wallhaven 返回空页';
         continue;
       }
@@ -698,11 +760,11 @@ async function fetchWallhavenTiered(cfg, categories, themes, weights, seenArr, s
         const normUrl = normalizeWallpaperUrl(it && it.path);
         return normUrl ? { ...it, path: normUrl } : null;
       }).filter(Boolean);
-      const batch = selectBucketedBatch(normalized, cfg, theme || '', seenSet, blacklistSet, 10);
+      const batch = selectBucketedBatch(normalized, cfg, theme || '', seenSet, blacklistSet, 7);
       if (batch.length) {
         return { batch, warning: '', rateLimited: false, transientFail: false };
       }
-      lastWarning = '本页未匹配高清晰度壁纸';
+      lastWarning = '本页未匹配未看高清壁纸';
     } catch (err) {
       transientFail = true;
       lastWarning = err && err.name === 'TimeoutError' ? 'Wallhaven 请求超时' : 'Wallhaven 网络异常';
@@ -712,15 +774,19 @@ async function fetchWallhavenTiered(cfg, categories, themes, weights, seenArr, s
   return { batch: [], warning: lastWarning, rateLimited: hitRateLimit, transientFail };
 }
 
-async function fetchMoebooruTiered(baseUrl, sourceName, cfg, kindKey, categories, seenSet, blacklistSet, deadline) {
-  const tags = kindKey === 'mobile'
-    ? 'rating:safe height:>=1920 width:<=2500 order:score'
-    : (categories === '100'
-      ? 'rating:safe scenery width:>=1920 order:score'
-      : 'rating:safe width:>=1920 order:score');
-  const maxPage = kindKey === 'mobile' ? 8 : 25;
-  const firstPage = 1 + Math.floor(Math.random() * maxPage);
-  const pagesToTry = firstPage > 1 ? [firstPage, 1] : [1];
+async function fetchMoebooruTiered(baseUrl, sourceName, srcCode, cfg, kindKey, categories, cursors, seenSet, blacklistSet, deadline) {
+  const cKey = `${kindKey}_${srcCode}`;
+  const useNewest = Math.random() < 0.25;
+  const baseTags = kindKey === 'mobile'
+    ? 'rating:safe height:>=1920 width:<=2500'
+    : (categories === '100' ? 'rating:safe scenery width:>=1920' : 'rating:safe width:>=1920');
+  const tags = useNewest ? `${baseTags} score:>=20` : `${baseTags} order:score`;
+  const maxPage = kindKey === 'mobile' ? 15 : 30;
+  const curPage = Math.max(1, Number(cursors[cKey] || 1));
+  const firstPage = ((curPage - 1) % maxPage) + 1;
+  let secondPage = 1 + Math.floor(Math.random() * maxPage);
+  if (secondPage === firstPage) secondPage = (firstPage % maxPage) + 1;
+  const pagesToTry = [firstPage, secondPage];
   let lastWarning = '';
 
   for (let idx = 0; idx < pagesToTry.length; idx++) {
@@ -744,10 +810,15 @@ async function fetchMoebooruTiered(baseUrl, sourceName, cfg, kindKey, categories
       if (!Array.isArray(data)) {
         return { batch: [], failed: true, warning: `${sourceName} 数据格式异常` };
       }
+      cursors[cKey] = (!data.length || page >= maxPage) ? 1 : (page + 1);
+      if (!data.length) {
+        lastWarning = `${sourceName} 返回空页`;
+        continue;
+      }
       const mapped = [];
       for (const post of data) {
         if (!post || post.status !== 'active' || post.rating !== 's') continue;
-        if (Number(post.score || 0) < 15) continue;
+        if (Number(post.score || 0) < (useNewest ? 20 : 15)) continue;
         const tagTokens = String(post.tags || '').toLowerCase().split(/\s+/).filter(Boolean);
         let blocked = false;
         for (const t of tagTokens) {
@@ -772,6 +843,7 @@ async function fetchMoebooruTiered(baseUrl, sourceName, cfg, kindKey, categories
         const fileType = /\.png(\?|$)/i.test(chosenUrl) ? 'image/png' : 'image/jpeg';
         mapped.push({
           path: chosenUrl,
+          md5: String(post.md5 || ''),
           dimension_x: w,
           dimension_y: h,
           file_size: size,
@@ -779,11 +851,11 @@ async function fetchMoebooruTiered(baseUrl, sourceName, cfg, kindKey, categories
           favorites: Number(post.score || 0),
         });
       }
-      const batch = selectBucketedBatch(mapped, cfg, '', seenSet, blacklistSet, 20);
+      const batch = selectBucketedBatch(mapped, cfg, '', seenSet, blacklistSet, 12);
       if (batch.length) {
         return { batch, failed: false, warning: '' };
       }
-      lastWarning = `${sourceName} 本页未匹配高清壁纸`;
+      lastWarning = `${sourceName} 本页未匹配未看高清壁纸`;
     } catch (err) {
       return {
         batch: [],
@@ -797,6 +869,7 @@ async function fetchMoebooruTiered(baseUrl, sourceName, cfg, kindKey, categories
 
 async function refillQueue(env, kindKey, force = false) {
   const cfg = WP_KIND_CFG[kindKey];
+  const seenFpsKey = `wp_seen_fps_${kindKey}`;
   const now = Date.now();
   const batchMap = await getSettingsBatch(env, [
     'wp_wh_cooldown_until',
@@ -808,7 +881,10 @@ async function refillQueue(env, kindKey, force = false) {
     'wp_categories',
     'wp_theme_weights',
     'wp_blacklist',
+    'wp_page_cursors',
     cfg.seenKey,
+    seenFpsKey,
+    cfg.favKey,
     cfg.queueKey,
   ]);
 
@@ -830,77 +906,110 @@ async function refillQueue(env, kindKey, force = false) {
 
   await env.DB.batch([upsertStmt(env, cfg.refillKey, String(now + 30000), now)]);
 
-  const themes = parseThemesList(batchMap.wp_themes?.value || '');
+  const rawThemes = String(batchMap.wp_themes?.value || '').trim();
+  const hasCustomThemes = Boolean(rawThemes);
+  const themes = parseThemesList(rawThemes);
   const rawCats = batchMap.wp_categories?.value || '010';
   const categories = ['010', '100', '110', '111'].includes(rawCats) ? rawCats : '010';
   const weights = parseJsonObj(batchMap.wp_theme_weights?.value);
+  const cursors = parseJsonObj(batchMap.wp_page_cursors?.value);
   const blacklist = parseJsonArr(batchMap.wp_blacklist?.value);
   const seenArr = parseJsonArr(batchMap[cfg.seenKey]?.value);
-  const blacklistSet = new Set(blacklist);
-  const seenSet = new Set([curUrl, ...seenArr, ...existingQueue.map((q) => q && q.url)].filter(Boolean));
+  const seenFpsArr = parseJsonArr(batchMap[seenFpsKey]?.value);
+  const favsArr = parseJsonArr(batchMap[cfg.favKey]?.value);
+  const blacklistSet = makeDedupSet(blacklist);
+  const seenSet = makeDedupSet([curUrl, ...seenArr, ...seenFpsArr, ...favsArr, ...existingQueue]);
+
+  // 3-source round-robin with orientation routing
+  const baseOrder = (kindKey === 'mobile' && !hasCustomThemes) ? ['kn', 'yn', 'wh'] : ['wh', 'kn', 'yn'];
+  const rotKey = `${kindKey}_src_idx`;
+  const rotIdx = Number(cursors[rotKey] || 0) % baseOrder.length;
+  const order = [...baseOrder.slice(rotIdx), ...baseOrder.slice(0, rotIdx)];
+  cursors[rotKey] = (rotIdx + 1) % baseOrder.length;
 
   const deadline = now + WP_REFILL_BUDGET_MS;
   const cooldownStmts = [];
   let batch = [];
   let lastWarning = '';
 
-  if (now >= whUntil && deadline - Date.now() >= 2000) {
-    const whRes = await fetchWallhavenTiered(cfg, categories, themes, weights, seenArr, seenSet, blacklistSet, deadline);
-    const t = Date.now();
-    if (whRes.batch.length) {
-      batch = whRes.batch;
-    } else {
-      lastWarning = whRes.warning || lastWarning;
-      if (whRes.rateLimited) {
-        cooldownStmts.push(upsertStmt(env, 'wp_wh_cooldown_until', String(t + WP_WH_429_COOLDOWN_MS), t));
-      } else if (whRes.transientFail) {
-        cooldownStmts.push(upsertStmt(env, 'wp_wh_cooldown_until', String(t + WP_SHORT_COOLDOWN_MS), t));
+  for (const src of order) {
+    if (batch.length || deadline - Date.now() < 2000) break;
+    if (src === 'wh' && now >= whUntil) {
+      const whRes = await fetchWallhavenTiered(cfg, kindKey, categories, themes, weights, hasCustomThemes, cursors, seenSet, blacklistSet, deadline);
+      const t = Date.now();
+      if (whRes.batch.length) {
+        batch = whRes.batch;
+        lastWarning = '';
+      } else {
+        lastWarning = whRes.warning || lastWarning;
+        if (whRes.rateLimited) cooldownStmts.push(upsertStmt(env, 'wp_wh_cooldown_until', String(t + WP_WH_429_COOLDOWN_MS), t));
+        else if (whRes.transientFail) cooldownStmts.push(upsertStmt(env, 'wp_wh_cooldown_until', String(t + WP_SHORT_COOLDOWN_MS), t));
       }
-    }
-  }
-
-  if (!batch.length && now >= knUntil && deadline - Date.now() >= 2000) {
-    const knRes = await fetchMoebooruTiered('https://konachan.net', 'Konachan', cfg, kindKey, categories, seenSet, blacklistSet, deadline);
-    const t = Date.now();
-    if (knRes.batch.length) {
-      batch = knRes.batch;
-      lastWarning = '';
-    } else {
-      lastWarning = knRes.warning || lastWarning;
-      if (knRes.failed) {
-        cooldownStmts.push(upsertStmt(env, 'wp_kn_cooldown_until', String(t + WP_SHORT_COOLDOWN_MS), t));
+    } else if (src === 'kn' && now >= knUntil) {
+      const knRes = await fetchMoebooruTiered('https://konachan.net', 'Konachan', 'kn', cfg, kindKey, categories, cursors, seenSet, blacklistSet, deadline);
+      const t = Date.now();
+      if (knRes.batch.length) {
+        batch = knRes.batch;
+        lastWarning = '';
+      } else {
+        lastWarning = knRes.warning || lastWarning;
+        if (knRes.failed) cooldownStmts.push(upsertStmt(env, 'wp_kn_cooldown_until', String(t + WP_SHORT_COOLDOWN_MS), t));
       }
-    }
-  }
-
-  if (!batch.length && now >= ynUntil && deadline - Date.now() >= 2000) {
-    const ynRes = await fetchMoebooruTiered('https://yande.re', 'Yande.re', cfg, kindKey, categories, seenSet, blacklistSet, deadline);
-    const t = Date.now();
-    if (ynRes.batch.length) {
-      batch = ynRes.batch;
-      lastWarning = '';
-    } else {
-      lastWarning = ynRes.warning || lastWarning;
-      if (ynRes.failed) {
-        cooldownStmts.push(upsertStmt(env, 'wp_yn_cooldown_until', String(t + WP_SHORT_COOLDOWN_MS), t));
+    } else if (src === 'yn' && now >= ynUntil) {
+      const ynRes = await fetchMoebooruTiered('https://yande.re', 'Yande.re', 'yn', cfg, kindKey, categories, cursors, seenSet, blacklistSet, deadline);
+      const t = Date.now();
+      if (ynRes.batch.length) {
+        batch = ynRes.batch;
+        lastWarning = '';
+      } else {
+        lastWarning = ynRes.warning || lastWarning;
+        if (ynRes.failed) cooldownStmts.push(upsertStmt(env, 'wp_yn_cooldown_until', String(t + WP_SHORT_COOLDOWN_MS), t));
       }
     }
   }
 
   const endNow = Date.now();
+  cooldownStmts.push(upsertStmt(env, 'wp_page_cursors', JSON.stringify(cursors), endNow));
   if (!batch.length) {
     cooldownStmts.push(upsertStmt(env, cfg.refillKey, '0', endNow));
     await env.DB.batch(cooldownStmts);
     return { queue: existingQueue, warning: lastWarning, allCooldown: false };
   }
 
-  const map = new Map();
-  for (const item of [...existingQueue, ...batch]) {
-    if (item && item.url && item.url !== curUrl && !blacklistSet.has(item.url) && !map.has(item.url)) {
-      map.set(item.url, { url: item.url, theme: item.theme || '' });
-    }
+  // Re-read latest state before write to prevent 3-9s race overwrite & preserve queue[0] prewarm
+  const freshMap = await getSettingsBatch(env, [cfg.urlKey, cfg.queueKey, cfg.seenKey, seenFpsKey, cfg.favKey, 'wp_blacklist']);
+  const latestCur = freshMap[cfg.urlKey]?.value || '';
+  const latestQueueRaw = parseJsonArr(freshMap[cfg.queueKey]?.value);
+  const latestBlSet = makeDedupSet(parseJsonArr(freshMap.wp_blacklist?.value));
+  const latestSeenSet = makeDedupSet([
+    latestCur,
+    ...parseJsonArr(freshMap[cfg.seenKey]?.value),
+    ...parseJsonArr(freshMap[seenFpsKey]?.value),
+    ...parseJsonArr(freshMap[cfg.favKey]?.value),
+  ]);
+
+  const keptQueue = [];
+  const inQueueSet = new Set();
+  for (const item of latestQueueRaw) {
+    if (!item || !item.url) continue;
+    if (hasInDedupSet(latestBlSet, item.url) || hasInDedupSet(latestSeenSet, item.url) || hasInDedupSet(inQueueSet, item.url)) continue;
+    inQueueSet.add(item.url);
+    const dk = wallpaperDedupKey(item.url);
+    if (dk) inQueueSet.add(dk);
+    keptQueue.push({ url: item.url, theme: item.theme || '' });
   }
-  const merged = shuffleArr(Array.from(map.values())).slice(0, WP_QUEUE_MAX);
+
+  const freshUnique = [];
+  for (const item of batch) {
+    if (!item || !item.url) continue;
+    if (hasInDedupSet(latestBlSet, item.url) || hasInDedupSet(latestSeenSet, item.url) || hasInDedupSet(inQueueSet, item.url)) continue;
+    inQueueSet.add(item.url);
+    const dk = wallpaperDedupKey(item.url);
+    if (dk) inQueueSet.add(dk);
+    freshUnique.push({ url: item.url, theme: item.theme || '' });
+  }
+
+  const merged = [...keptQueue, ...shuffleArr(freshUnique)].slice(0, WP_QUEUE_MAX);
   cooldownStmts.push(upsertStmt(env, cfg.queueKey, JSON.stringify(merged), endNow));
   await env.DB.batch(cooldownStmts);
   return { queue: merged, warning: '', allCooldown: false };
@@ -924,6 +1033,8 @@ async function advanceWallpaperKind(env, kindKey, ctx, skipSource = '') {
 
 async function _advanceWallpaperKindImpl(env, kindKey, ctx, skipSource = '') {
   const cfg = WP_KIND_CFG[kindKey];
+  const seenFpsKey = `wp_seen_fps_${kindKey}`;
+  const favIdxKey = `wp_fav_idx_${kindKey}`;
   const map = await getSettingsBatch(env, [
     cfg.urlKey,
     cfg.themeKey,
@@ -931,6 +1042,8 @@ async function _advanceWallpaperKindImpl(env, kindKey, ctx, skipSource = '') {
     cfg.queueKey,
     cfg.favKey,
     cfg.seenKey,
+    seenFpsKey,
+    favIdxKey,
     cfg.stepKey,
     'wp_blacklist',
     'wp_wh_cooldown_until',
@@ -942,26 +1055,36 @@ async function _advanceWallpaperKindImpl(env, kindKey, ctx, skipSource = '') {
   const curTheme = map[cfg.themeKey]?.value || '';
   const hist = parseJsonArr(map[cfg.histKey]?.value).map(normalizeHistEntry).filter(Boolean);
   const blacklist = parseJsonArr(map.wp_blacklist?.value);
-  const blacklistSet = new Set(blacklist);
+  const blacklistSet = makeDedupSet(blacklist);
+  const favs = parseJsonArr(map[cfg.favKey]?.value).filter((f) => f && f.url && !hasInDedupSet(blacklistSet, f.url));
+  const seen = parseJsonArr(map[cfg.seenKey]?.value);
+  const seenFps = parseJsonArr(map[seenFpsKey]?.value);
+  const seenSet = makeDedupSet([curUrl, ...seen, ...seenFps, ...favs]);
+  const histSet = makeDedupSet([curUrl, ...hist]);
+
   let queue = parseJsonArr(map[cfg.queueKey]?.value).filter((q) => {
-    if (!q || !q.url || q.url === curUrl || blacklistSet.has(q.url)) return false;
+    if (!q || !q.url || hasInDedupSet(blacklistSet, q.url) || hasInDedupSet(seenSet, q.url)) return false;
     if (skipSource && getWallpaperSourceKind(q.url) === skipSource) return false;
     return true;
   });
-  const favs = parseJsonArr(map[cfg.favKey]?.value).filter((f) => f && f.url && !blacklistSet.has(f.url));
-  const seen = parseJsonArr(map[cfg.seenKey]?.value);
   let step = Number(map[cfg.stepKey]?.value || 0);
+  let favIdx = Number(map[favIdxKey]?.value || 0);
 
   let picked = null;
   let usedFav = false;
   let warning = '';
 
-  if (!skipSource && step >= 4 && favs.length > 0) {
-    const favPool = favs.filter((f) => f.url !== curUrl);
-    if (favPool.length) {
-      picked = favPool[Math.floor(Math.random() * favPool.length)];
-      usedFav = true;
-      step = 0;
+  if (!skipSource && step >= 8 && favs.length > 0) {
+    for (let off = 0; off < favs.length; off++) {
+      const idx = (favIdx + off) % favs.length;
+      const cand = favs[idx];
+      if (cand && cand.url && !hasInDedupSet(histSet, cand.url)) {
+        picked = cand;
+        favIdx = (idx + 1) % favs.length;
+        usedFav = true;
+        step = 0;
+        break;
+      }
     }
   }
 
@@ -970,7 +1093,7 @@ async function _advanceWallpaperKindImpl(env, kindKey, ctx, skipSource = '') {
       const refilled = await refillQueue(env, kindKey, true);
       if (refilled.warning) warning = refilled.warning;
       queue = (refilled.queue || []).filter((q) => {
-        if (!q || !q.url || q.url === curUrl || blacklistSet.has(q.url)) return false;
+        if (!q || !q.url || hasInDedupSet(blacklistSet, q.url) || hasInDedupSet(seenSet, q.url)) return false;
         if (skipSource && getWallpaperSourceKind(q.url) === skipSource) return false;
         return true;
       });
@@ -981,18 +1104,18 @@ async function _advanceWallpaperKindImpl(env, kindKey, ctx, skipSource = '') {
     }
   }
 
-  // Fallback when all upstreams failed / cooled down: random from recent 20 wp_seen_* -> favs -> hist
+  // Fallback when all upstreams failed / cooled down: oldest unseen from seen -> favs -> hist
   if (!picked) {
-    const recentSeen = seen.slice(0, 20).filter((u) => u && u !== curUrl && !blacklistSet.has(u) && (!skipSource || getWallpaperSourceKind(u) !== skipSource));
-    if (recentSeen.length) {
-      picked = { url: recentSeen[Math.floor(Math.random() * recentSeen.length)], theme: '' };
+    const oldestSeen = seen.slice(-15).filter((u) => u && u !== curUrl && !hasInDedupSet(blacklistSet, u) && (!skipSource || getWallpaperSourceKind(u) !== skipSource));
+    if (oldestSeen.length) {
+      picked = { url: oldestSeen[Math.floor(Math.random() * oldestSeen.length)], theme: '' };
     } else {
       const fbFav = favs.filter((f) => f.url !== curUrl && (!skipSource || getWallpaperSourceKind(f.url) !== skipSource));
       if (fbFav.length) {
         picked = fbFav[Math.floor(Math.random() * fbFav.length)];
         usedFav = true;
       } else {
-        const fbHist = hist.filter((h) => h.url !== curUrl && !blacklistSet.has(h.url) && (!skipSource || getWallpaperSourceKind(h.url) !== skipSource));
+        const fbHist = hist.filter((h) => h.url !== curUrl && !hasInDedupSet(blacklistSet, h.url) && (!skipSource || getWallpaperSourceKind(h.url) !== skipSource));
         if (fbHist.length) picked = fbHist[Math.floor(Math.random() * fbHist.length)];
       }
     }
@@ -1005,14 +1128,17 @@ async function _advanceWallpaperKindImpl(env, kindKey, ctx, skipSource = '') {
     upsertStmt(env, cfg.themeKey, picked.theme || '', now),
     upsertStmt(env, cfg.queueKey, JSON.stringify(queue), now),
     upsertStmt(env, cfg.stepKey, String(step), now),
+    upsertStmt(env, favIdxKey, String(favIdx), now),
   ];
 
   if (!usedFav) {
-    const nextSeen = [picked.url, ...seen.filter((u) => u !== picked.url)].slice(0, 250);
-    stmts.push(upsertStmt(env, cfg.seenKey, JSON.stringify(nextSeen), now));
+    stmts.push(
+      upsertStmt(env, cfg.seenKey, JSON.stringify(pushSeenHot(seen, picked.url)), now),
+      upsertStmt(env, seenFpsKey, JSON.stringify(pushSeenFps(seenFps, picked.url)), now),
+    );
   }
-  if (curUrl && curUrl !== picked.url && !blacklistSet.has(curUrl)) {
-    const nextHist = [{ url: curUrl, theme: curTheme }, ...hist.filter((h) => h.url !== curUrl && h.url !== picked.url && !blacklistSet.has(h.url))].slice(0, WALLPAPER_HISTORY_LIMIT);
+  if (curUrl && curUrl !== picked.url && !hasInDedupSet(blacklistSet, curUrl)) {
+    const nextHist = [{ url: curUrl, theme: curTheme }, ...hist.filter((h) => h.url !== curUrl && h.url !== picked.url && !hasInDedupSet(blacklistSet, h.url))].slice(0, WALLPAPER_HISTORY_LIMIT);
     stmts.push(upsertStmt(env, cfg.histKey, JSON.stringify(nextHist), now));
   }
   await env.DB.batch(stmts);
@@ -1498,7 +1624,8 @@ export default {
         if (action !== 'like' && action !== 'dislike') return fail('无效的反馈类型');
         const kindKey = body.type === 'mobile' ? 'mobile' : 'pc';
         const cfg = WP_KIND_CFG[kindKey];
-        const map = await getSettingsBatch(env, [cfg.customKey, cfg.urlKey, cfg.themeKey, 'wp_theme_weights', 'wp_blacklist', cfg.favKey, cfg.queueKey]);
+        const seenFpsKey = `wp_seen_fps_${kindKey}`;
+        const map = await getSettingsBatch(env, [cfg.customKey, cfg.urlKey, cfg.themeKey, 'wp_theme_weights', 'wp_blacklist', cfg.favKey, cfg.queueKey, cfg.seenKey, seenFpsKey]);
         if (map[cfg.customKey]?.value) {
           return ok({ action, liked: false, ...(await getWallpaperMeta(env)), warning: '当前已锁定固定壁纸，不支持点赞或拉黑' });
         }
@@ -1520,7 +1647,13 @@ export default {
           if (alreadyLiked) {
             finalAction = 'unlike';
             likedNow = false;
-            stmts.push(upsertStmt(env, cfg.favKey, JSON.stringify(favs.filter((f) => f && f.url !== curUrl)), now));
+            const curSeen = parseJsonArr(map[cfg.seenKey]?.value);
+            const curSeenFps = parseJsonArr(map[seenFpsKey]?.value);
+            stmts.push(
+              upsertStmt(env, cfg.favKey, JSON.stringify(favs.filter((f) => f && f.url !== curUrl)), now),
+              upsertStmt(env, cfg.seenKey, JSON.stringify(pushSeenHot(curSeen, curUrl)), now),
+              upsertStmt(env, seenFpsKey, JSON.stringify(pushSeenFps(curSeenFps, curUrl)), now),
+            );
             if (curTheme) {
               const curW = Math.max(1, Math.min(50, Number(weights[curTheme] ?? 10)));
               newWeight = Math.max(1, curW - 6);
@@ -1605,6 +1738,7 @@ export default {
             upsertStmt(env, 'wp_queue_mobile', '[]', now),
             upsertStmt(env, 'wp_refill_until_pc', '0', now),
             upsertStmt(env, 'wp_refill_until_mobile', '0', now),
+            upsertStmt(env, 'wp_page_cursors', '{}', now),
           );
         }
         await env.DB.batch(stmts);
