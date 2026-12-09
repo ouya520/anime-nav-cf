@@ -1435,9 +1435,19 @@ export default {
       }
 
       if (path === '/api/panel/itemIcon/deletes') {
-        const ids = Array.isArray(body.ids) ? body.ids.map(Number).filter(Boolean) : [];
+        const ids = Array.isArray(body.ids) ? body.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
         if (!ids.length) return ok();
         await env.DB.batch(ids.map((id) => env.DB.prepare('DELETE FROM items WHERE id = ?').bind(id)));
+        return ok();
+      }
+
+      if (path === '/api/panel/itemIcon/reorder') {
+        const gid = safeInt(body.groupId, 0);
+        const ids = Array.isArray(body.ids) ? body.ids.map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
+        if (!gid || !ids.length) return ok();
+        await env.DB.batch(
+          ids.map((id, idx) => env.DB.prepare('UPDATE items SET sort = ? WHERE id = ? AND group_id = ?').bind(idx + 1, id, gid))
+        );
         return ok();
       }
 
@@ -1613,16 +1623,37 @@ export default {
         if (!groupsIn.length) return fail('没有可导入的数据');
         const totalIn = groupsIn.reduce((acc, g) => acc + (Array.isArray(g && g.items) ? g.items.length : 0), 0);
         if (totalIn > 500) return fail('单次导入最多支持 500 条书签，请分批导入');
+        const replaceMode = body.mode === 'replace';
+        if (replaceMode) {
+          let validCount = 0;
+          for (const g of groupsIn) {
+            for (const it of (Array.isArray(g && g.items) ? g.items : [])) {
+              const t = String(it && it.title || '').trim();
+              const u = String(it && it.url || '').trim();
+              if (t && /^https?:\/\//i.test(u)) validCount++;
+            }
+          }
+          if (!validCount) return fail('未解析到有效书签，已取消覆盖以保护现有数据');
+        }
         const now = Date.now();
-        const [gRes, iRes] = await env.DB.batch([
-          env.DB.prepare('SELECT id, title, sort FROM groups'),
-          env.DB.prepare('SELECT group_id, url, sort FROM items'),
-        ]);
-        const existingGroups = gRes.results || [];
+        let existingGroups = [];
+        let existingItems = [];
+        if (replaceMode) {
+          await env.DB.batch([
+            env.DB.prepare('DELETE FROM items'),
+            env.DB.prepare('DELETE FROM groups'),
+          ]);
+        } else {
+          const [gRes, iRes] = await env.DB.batch([
+            env.DB.prepare('SELECT id, title, sort FROM groups'),
+            env.DB.prepare('SELECT group_id, url, sort FROM items'),
+          ]);
+          existingGroups = gRes.results || [];
+          existingItems = iRes.results || [];
+        }
         const groupMap = new Map(existingGroups.map((g) => [g.title, g.id]));
         let nextGroupSort = existingGroups.reduce((m, g) => Math.max(m, Number(g.sort || 0)), 0) + 1;
 
-        const existingItems = iRes.results || [];
         const existingKeySet = new Set(existingItems.map((it) => `${it.group_id}|${it.url}`));
         const groupMaxSort = new Map();
         for (const it of existingItems) {

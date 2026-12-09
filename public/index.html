@@ -573,6 +573,187 @@
       flex: none;
     }
     .group-row:hover .drag-handle { color: rgba(255, 255, 255, 0.6); }
+    .bm-toolbar {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .bm-toolbar select,
+    .bm-toolbar input {
+      height: 32px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(15, 23, 42, 0.45);
+      color: #ffffff;
+      font-size: 12px;
+      outline: none;
+    }
+    .bm-toolbar select { max-width: 132px; flex: none; cursor: pointer; }
+    .bm-toolbar select option { background: #1e293b; color: #ffffff; }
+    .bm-toolbar input { flex: 1; min-width: 0; }
+    .bm-toolbar select:focus, .bm-toolbar input:focus { border-color: rgba(96, 165, 250, 0.65); }
+    .bm-form {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 10px;
+      margin-bottom: 10px;
+      border-radius: 10px;
+      background: rgba(15, 23, 42, 0.42);
+      border: 1px solid rgba(96, 165, 250, 0.35);
+    }
+    .bm-form.hidden { display: none; }
+    .bm-form-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .bm-form input, .bm-form select {
+      height: 32px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      background: rgba(15, 23, 42, 0.55);
+      color: #ffffff;
+      font-size: 12px;
+      outline: none;
+      min-width: 0;
+    }
+    .bm-form input { flex: 1; }
+    .bm-form select { max-width: 126px; flex: none; }
+    .bm-form select option { background: #1e293b; color: #ffffff; }
+    .bm-form input:focus, .bm-form select:focus { border-color: rgba(96, 165, 250, 0.72); }
+    .bm-preview {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.08);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex: none;
+      overflow: hidden;
+      font-size: 11px;
+      font-weight: 600;
+      color: rgba(255, 255, 255, 0.85);
+    }
+    .bm-preview img { width: 18px; height: 18px; object-fit: contain; border-radius: 4px; }
+    .bm-list {
+      max-height: 280px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      scrollbar-width: thin;
+    }
+    .bm-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 6px;
+      border-radius: 8px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+      transition: background 0.15s ease;
+    }
+    .bm-row:last-child { border-bottom: none; }
+    .bm-row:hover { background: rgba(255, 255, 255, 0.08); }
+    .bm-row.dragging { opacity: 0.45; }
+    .bm-row.drag-over { border-top: 2px solid #60a5fa; }
+    .bm-ico {
+      width: 20px;
+      height: 20px;
+      border-radius: 5px;
+      flex: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(59, 130, 246, 0.35);
+      color: #ffffff;
+      font-size: 10px;
+      font-weight: 600;
+      overflow: hidden;
+    }
+    .bm-ico img { width: 18px; height: 18px; object-fit: contain; border-radius: 4px; }
+    .bm-info { flex: 1; min-width: 0; }
+    .bm-title-line {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+    .bm-title {
+      font-size: 13px;
+      color: #ffffff;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .bm-tag {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: rgba(96, 165, 250, 0.22);
+      color: #bfdbfe;
+      flex: none;
+      max-width: 76px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .bm-sub {
+      font-size: 11px;
+      color: rgba(255, 255, 255, 0.52);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .bm-acts {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex: none;
+    }
+    .bm-move-btn { display: none; }
+    @media (pointer: coarse) {
+      .bm-drag { display: none; }
+      .bm-move-btn { display: inline-flex; }
+    }
+    .icon-act.del-confirm {
+      width: auto;
+      padding: 0 7px;
+      font-size: 11px;
+      font-weight: 600;
+      color: #fecaca;
+      background: rgba(220, 38, 38, 0.55);
+      border-radius: 6px;
+    }
+    .bm-empty {
+      padding: 16px 8px;
+      text-align: center;
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.6);
+    }
+    .bm-empty button {
+      margin-left: 6px;
+      border: none;
+      background: transparent;
+      color: #93c5fd;
+      text-decoration: underline;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .io-replace-opt {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 8px;
+      font-size: 12px;
+      color: rgba(253, 186, 116, 0.92);
+      cursor: pointer;
+      user-select: none;
+    }
+    .io-replace-opt input { accent-color: #f97316; cursor: pointer; }
     .group-row input {
       flex: 1;
       min-width: 0;
@@ -983,6 +1164,32 @@
           <div id="group-list"></div>
         </div>
         <div class="modal-card">
+          <div class="modal-card-head">
+            <h4>书签管理</h4>
+            <button id="toggle-add-bm" class="add-toggle-btn" type="button">+ 新增书签</button>
+          </div>
+          <div id="bm-form" class="bm-form hidden">
+            <div class="bm-form-row">
+              <div id="bm-preview" class="bm-preview">?</div>
+              <input id="bm-title" type="text" placeholder="名称（留空自动取域名）" />
+              <select id="bm-group"></select>
+            </div>
+            <div class="bm-form-row">
+              <input id="bm-url" type="url" placeholder="网址，如 https://github.com" />
+            </div>
+            <div class="bm-form-row">
+              <input id="bm-icon" type="url" placeholder="自定义图标 URL（可选，留空自动获取）" />
+              <button id="bm-save-btn" class="btn-sm btn-accent" type="button">保存</button>
+              <button id="bm-cancel-btn" class="btn-sm" type="button">取消</button>
+            </div>
+          </div>
+          <div class="bm-toolbar">
+            <select id="bm-filter-group"></select>
+            <input id="bm-filter-q" type="text" placeholder="筛选当前书签..." autocomplete="off" />
+          </div>
+          <div id="bm-list" class="bm-list"></div>
+        </div>
+        <div class="modal-card">
           <h4>书签导入与备份</h4>
           <div class="io-actions">
             <button id="import-html-btn" class="btn-sm" type="button">导入浏览器书签 (HTML)</button>
@@ -992,6 +1199,10 @@
             <input id="import-html-file" type="file" accept=".html,.htm" class="hidden" />
             <input id="import-json-file" type="file" accept=".json" class="hidden" />
           </div>
+          <label class="io-replace-opt">
+            <input id="import-replace-chk" type="checkbox" />
+            <span>覆盖现有书签（镜像同步：清空旧数据后写入本次文件）</span>
+          </label>
           <div id="io-status" class="io-status"></div>
         </div>
         <div class="modal-card">
@@ -1477,6 +1688,11 @@
     document.addEventListener('keydown', (e) => {
       if (!document.documentElement.classList.contains('has-token')) return;
       if (e.key === 'Escape' && modal.classList.contains('open')) {
+        const bmFormEl = document.getElementById('bm-form');
+        if (bmFormEl && !bmFormEl.classList.contains('hidden')) {
+          if (typeof closeBmForm === 'function') closeBmForm();
+          return;
+        }
         modal.classList.remove('open');
         return;
       }
@@ -1661,6 +1877,7 @@
         row.append(handle, inp, save, del);
         list.appendChild(row);
       });
+      if (typeof renderBookmarkModal === 'function') renderBookmarkModal({ keepScroll: true });
     }
     async function loadWallpaperConfig() {
       try {
@@ -1671,8 +1888,495 @@
         document.getElementById('wp-custom-mobile').value = cfg.customMobile || '';
       } catch (_) {}
     }
+    const bmFormEl = document.getElementById('bm-form');
+    const bmTitleInp = document.getElementById('bm-title');
+    const bmUrlInp = document.getElementById('bm-url');
+    const bmGroupSel = document.getElementById('bm-group');
+    const bmIconInp = document.getElementById('bm-icon');
+    const bmPreviewEl = document.getElementById('bm-preview');
+    const bmSaveBtn = document.getElementById('bm-save-btn');
+    const bmCancelBtn = document.getElementById('bm-cancel-btn');
+    const bmToggleBtn = document.getElementById('toggle-add-bm');
+    const bmFilterGroupSel = document.getElementById('bm-filter-group');
+    const bmFilterQInp = document.getElementById('bm-filter-q');
+    const bmListEl = document.getElementById('bm-list');
+
+    let editingBm = null;
+    let bmBusy = false;
+    let bmPreviewTimer = null;
+    let dragBmId = null;
+
+    function normBmUrl(u) {
+      let s = String(u || '').trim();
+      if (!s) return '';
+      if (!/^https?:\/\//i.test(s)) s = 'https://' + s;
+      return s;
+    }
+
+    function canonBmUrl(u) {
+      return normBmUrl(u).replace(/\/+$/, '').toLowerCase();
+    }
+
+    function updateBmPreview() {
+      if (!bmPreviewEl) return;
+      const customIco = bmIconInp.value.trim();
+      const rawUrl = normBmUrl(bmUrlInp.value);
+      const titleText = bmTitleInp.value.trim();
+      let host = '';
+      try { host = new URL(rawUrl).hostname; } catch (_) {}
+      const src = customIco || (host ? '/api/favicon?domain=' + encodeURIComponent(host) : '');
+      const fallbackChar = (titleText || host || '?').slice(0, 1).toUpperCase();
+      if (!src) {
+        bmPreviewEl.textContent = fallbackChar;
+        return;
+      }
+      const img = document.createElement('img');
+      img.referrerPolicy = 'no-referrer';
+      img.onerror = () => { bmPreviewEl.textContent = fallbackChar; };
+      img.src = src;
+      bmPreviewEl.replaceChildren(img);
+    }
+
+    function scheduleBmPreview() {
+      clearTimeout(bmPreviewTimer);
+      bmPreviewTimer = setTimeout(updateBmPreview, 300);
+    }
+
+    function closeBmForm() {
+      editingBm = null;
+      if (bmFormEl) bmFormEl.classList.add('hidden');
+      if (bmTitleInp) bmTitleInp.value = '';
+      if (bmUrlInp) bmUrlInp.value = '';
+      if (bmIconInp) bmIconInp.value = '';
+      if (bmPreviewEl) bmPreviewEl.textContent = '?';
+    }
+
+    function syncBmGroupSelects(resetToActive) {
+      if (!bmFilterGroupSel || !bmGroupSel) return;
+      const prevFilter = bmFilterGroupSel.value;
+      const prevForm = bmGroupSel.value;
+      bmFilterGroupSel.innerHTML = '';
+      bmGroupSel.innerHTML = '';
+
+      const allOpt = document.createElement('option');
+      allOpt.value = '__all__';
+      allOpt.textContent = '全部分组';
+      bmFilterGroupSel.appendChild(allOpt);
+
+      groupsData.forEach((g) => {
+        const o1 = document.createElement('option');
+        o1.value = String(g.id);
+        o1.textContent = g.title;
+        bmFilterGroupSel.appendChild(o1);
+
+        const o2 = document.createElement('option');
+        o2.value = String(g.id);
+        o2.textContent = g.title;
+        bmGroupSel.appendChild(o2);
+      });
+
+      const hasId = (id) => groupsData.some((g) => String(g.id) === String(id));
+      if (resetToActive) {
+        const curG = groupsData.find((g) => g.title === activeTab) || groupsData[0];
+        bmFilterGroupSel.value = curG ? String(curG.id) : '__all__';
+      } else if (prevFilter === '__all__' || hasId(prevFilter)) {
+        bmFilterGroupSel.value = prevFilter;
+      } else {
+        bmFilterGroupSel.value = groupsData[0] ? String(groupsData[0].id) : '__all__';
+      }
+
+      if (hasId(prevForm)) {
+        bmGroupSel.value = prevForm;
+      } else if (bmFilterGroupSel.value !== '__all__' && hasId(bmFilterGroupSel.value)) {
+        bmGroupSel.value = bmFilterGroupSel.value;
+      } else if (groupsData[0]) {
+        bmGroupSel.value = String(groupsData[0].id);
+      }
+    }
+
+    function openBmForm(item, groupId) {
+      if (!groupsData.length) {
+        showToast('请先在上方新增至少一个分组');
+        const addBar = document.getElementById('add-group-bar');
+        const newGrpInp = document.getElementById('new-group-title');
+        if (addBar) addBar.classList.remove('hidden');
+        if (newGrpInp) newGrpInp.focus();
+        return;
+      }
+      syncBmGroupSelects(false);
+      editingBm = item ? { item, origGroupId: groupId } : null;
+      bmTitleInp.value = item ? (item.title || '') : '';
+      bmUrlInp.value = item ? (item.url || '') : '';
+      const existingIconSrc = item && item.icon && item.icon.src ? item.icon.src : '';
+      bmIconInp.value = existingIconSrc && !existingIconSrc.startsWith('/api/favicon') ? existingIconSrc : '';
+      const targetGid = groupId || (bmFilterGroupSel.value !== '__all__' ? bmFilterGroupSel.value : String(groupsData[0].id));
+      bmGroupSel.value = String(targetGid);
+      bmFormEl.classList.remove('hidden');
+      updateBmPreview();
+      bmTitleInp.focus();
+    }
+
+    function syncLocalBookmarksUI(keepScroll) {
+      try { lsSet(GROUPS_CACHE_KEY, JSON.stringify(groupsData)); } catch (_) {}
+      renderTabs(true);
+      renderCards();
+      renderBookmarkModal({ keepScroll: Boolean(keepScroll) });
+    }
+
+    async function reorderBmInGroup(groupObj, newIds) {
+      if (bmBusy) return;
+      bmBusy = true;
+      try {
+        const map = new Map((groupObj.itemInfos || []).map((it) => [Number(it.id), it]));
+        groupObj.itemInfos = newIds.map((id, i) => {
+          const it = map.get(Number(id));
+          if (it) it.sort = i + 1;
+          return it;
+        }).filter(Boolean);
+        syncLocalBookmarksUI(true);
+        await api('/api/panel/itemIcon/reorder', { groupId: groupObj.id, ids: newIds });
+      } catch (err) {
+        showToast(err.message || '保存排序失败');
+        await loadApp();
+        renderBookmarkModal({ keepScroll: true });
+      } finally {
+        bmBusy = false;
+      }
+    }
+
+    function renderBookmarkModal(opts = {}) {
+      if (!bmListEl) return;
+      const prevScroll = opts.keepScroll ? bmListEl.scrollTop : 0;
+      syncBmGroupSelects(Boolean(opts.resetToActive));
+      bmListEl.innerHTML = '';
+
+      if (!groupsData.length) {
+        const empty = document.createElement('div');
+        empty.className = 'bm-empty';
+        empty.textContent = '请先在上方新增一个分组';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = '去新增';
+        btn.onclick = () => {
+          const addBar = document.getElementById('add-group-bar');
+          const inp = document.getElementById('new-group-title');
+          if (addBar) addBar.classList.remove('hidden');
+          if (inp) inp.focus();
+        };
+        empty.appendChild(btn);
+        bmListEl.appendChild(empty);
+        return;
+      }
+
+      const filterVal = bmFilterGroupSel.value;
+      const kw = (bmFilterQInp.value || '').trim().toLowerCase();
+      const isAll = filterVal === '__all__';
+      const targetGroups = isAll ? groupsData : groupsData.filter((g) => String(g.id) === String(filterVal));
+      const canReorder = !isAll && !kw && targetGroups.length === 1;
+
+      const entries = [];
+      for (const g of targetGroups) {
+        for (const it of (g.itemInfos || [])) {
+          if (kw) {
+            const t = (it.title || '').toLowerCase();
+            const u = (it.url || '').toLowerCase();
+            if (!t.includes(kw) && !u.includes(kw)) continue;
+          }
+          entries.push({ group: g, item: it });
+        }
+      }
+
+      if (!entries.length) {
+        const empty = document.createElement('div');
+        empty.className = 'bm-empty';
+        empty.textContent = kw ? '没有匹配的书签' : '当前分组暂无书签';
+        bmListEl.appendChild(empty);
+        return;
+      }
+
+      const frag = document.createDocumentFragment();
+      entries.forEach((entry, idx) => {
+        const { group, item } = entry;
+        const row = document.createElement('div');
+        row.className = 'bm-row';
+        row.dataset.bid = String(item.id);
+        if (canReorder) {
+          row.draggable = true;
+          const handle = document.createElement('span');
+          handle.className = 'drag-handle bm-drag';
+          handle.title = '拖动排序';
+          handle.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><circle cx="9" cy="6" r="1.8"/><circle cx="15" cy="6" r="1.8"/><circle cx="9" cy="12" r="1.8"/><circle cx="15" cy="12" r="1.8"/><circle cx="9" cy="18" r="1.8"/><circle cx="15" cy="18" r="1.8"/></svg>';
+          row.appendChild(handle);
+
+          row.addEventListener('dragstart', (e) => {
+            dragBmId = String(item.id);
+            row.classList.add('dragging');
+            if (e.dataTransfer) {
+              e.dataTransfer.effectAllowed = 'move';
+              e.dataTransfer.setData('text/plain', dragBmId);
+            }
+          });
+          row.addEventListener('dragend', () => {
+            row.classList.remove('dragging');
+            bmListEl.querySelectorAll('.bm-row.drag-over').forEach((el) => el.classList.remove('drag-over'));
+            dragBmId = null;
+          });
+          row.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            if (dragBmId && dragBmId !== row.dataset.bid) row.classList.add('drag-over');
+          });
+          row.addEventListener('dragleave', () => row.classList.remove('drag-over'));
+          row.addEventListener('drop', (e) => {
+            e.preventDefault();
+            row.classList.remove('drag-over');
+            if (!dragBmId || dragBmId === row.dataset.bid) return;
+            const ids = (group.itemInfos || []).map((x) => Number(x.id));
+            const fromIdx = ids.indexOf(Number(dragBmId));
+            const toIdx = ids.indexOf(Number(row.dataset.bid));
+            if (fromIdx < 0 || toIdx < 0) return;
+            ids.splice(toIdx, 0, ids.splice(fromIdx, 1)[0]);
+            reorderBmInGroup(group, ids);
+          });
+        }
+
+        const ico = document.createElement('div');
+        ico.className = 'bm-ico';
+        const fallbackChar = (item.title || '?').slice(0, 1).toUpperCase();
+        let host = '';
+        try { host = new URL(item.url).hostname; } catch (_) {}
+        let icoSrc = item.icon && item.icon.src ? item.icon.src : '';
+        if (host && (!icoSrc || icoSrc.includes('s2/favicons'))) {
+          icoSrc = '/api/favicon?domain=' + encodeURIComponent(host);
+        }
+        if (icoSrc) {
+          const img = document.createElement('img');
+          img.loading = 'lazy';
+          img.referrerPolicy = 'no-referrer';
+          img.onerror = () => { ico.textContent = fallbackChar; };
+          img.src = icoSrc;
+          ico.appendChild(img);
+        } else {
+          ico.textContent = fallbackChar;
+        }
+        row.appendChild(ico);
+
+        const info = document.createElement('div');
+        info.className = 'bm-info';
+        const titleLine = document.createElement('div');
+        titleLine.className = 'bm-title-line';
+        const titleSpan = document.createElement('span');
+        titleSpan.className = 'bm-title';
+        titleSpan.textContent = item.title;
+        titleLine.appendChild(titleSpan);
+        if (isAll) {
+          const tag = document.createElement('span');
+          tag.className = 'bm-tag';
+          tag.textContent = group.title;
+          titleLine.appendChild(tag);
+        }
+        const sub = document.createElement('div');
+        sub.className = 'bm-sub';
+        sub.textContent = host || item.url;
+        info.append(titleLine, sub);
+        row.appendChild(info);
+
+        const acts = document.createElement('div');
+        acts.className = 'bm-acts';
+
+        if (canReorder) {
+          const upBtn = document.createElement('button');
+          upBtn.className = 'icon-act bm-move-btn';
+          upBtn.type = 'button';
+          upBtn.title = '上移';
+          upBtn.disabled = idx === 0;
+          upBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="18 15 12 9 6 15"/></svg>';
+          upBtn.onclick = () => {
+            if (idx <= 0) return;
+            const ids = (group.itemInfos || []).map((x) => Number(x.id));
+            [ids[idx - 1], ids[idx]] = [ids[idx], ids[idx - 1]];
+            reorderBmInGroup(group, ids);
+          };
+          const dnBtn = document.createElement('button');
+          dnBtn.className = 'icon-act bm-move-btn';
+          dnBtn.type = 'button';
+          dnBtn.title = '下移';
+          dnBtn.disabled = idx === entries.length - 1;
+          dnBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><polyline points="6 9 12 15 18 9"/></svg>';
+          dnBtn.onclick = () => {
+            if (idx >= entries.length - 1) return;
+            const ids = (group.itemInfos || []).map((x) => Number(x.id));
+            [ids[idx], ids[idx + 1]] = [ids[idx + 1], ids[idx]];
+            reorderBmInGroup(group, ids);
+          };
+          acts.append(upBtn, dnBtn);
+        }
+
+        const editBtn = document.createElement('button');
+        editBtn.className = 'icon-act';
+        editBtn.type = 'button';
+        editBtn.title = '编辑书签';
+        editBtn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>';
+        editBtn.onclick = () => openBmForm(item, group.id);
+
+        const delBtn = document.createElement('button');
+        delBtn.className = 'icon-act del-act';
+        delBtn.type = 'button';
+        delBtn.title = '删除书签';
+        const trashSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>';
+        delBtn.innerHTML = trashSvg;
+        let delConfirmTimer = null;
+        delBtn.onclick = async () => {
+          if (bmBusy) return;
+          if (!delBtn.classList.contains('del-confirm')) {
+            delBtn.classList.add('del-confirm');
+            delBtn.textContent = '确认?';
+            clearTimeout(delConfirmTimer);
+            delConfirmTimer = setTimeout(() => {
+              delBtn.classList.remove('del-confirm');
+              delBtn.innerHTML = trashSvg;
+            }, 2500);
+            return;
+          }
+          clearTimeout(delConfirmTimer);
+          bmBusy = true;
+          try {
+            await api('/api/panel/itemIcon/deletes', { ids: [item.id] });
+            group.itemInfos = (group.itemInfos || []).filter((x) => Number(x.id) !== Number(item.id));
+            if (editingBm && Number(editingBm.item.id) === Number(item.id)) closeBmForm();
+            syncLocalBookmarksUI(true);
+            showToast('已删除书签');
+          } catch (err) {
+            showToast(err.message || '删除书签失败');
+          } finally {
+            bmBusy = false;
+          }
+        };
+
+        acts.append(editBtn, delBtn);
+        row.appendChild(acts);
+        frag.appendChild(row);
+      });
+
+      bmListEl.appendChild(frag);
+      if (opts.keepScroll) bmListEl.scrollTop = prevScroll;
+    }
+
+    async function saveBmForm() {
+      if (bmBusy) return;
+      const gid = Number(bmGroupSel.value);
+      const targetGroup = groupsData.find((g) => Number(g.id) === gid);
+      if (!targetGroup) { showToast('请选择所属分组'); return; }
+      const itemUrl = normBmUrl(bmUrlInp.value);
+      if (!itemUrl) { showToast('请输入书签网址'); bmUrlInp.focus(); return; }
+      let host = '';
+      try { host = new URL(itemUrl).hostname; } catch (_) { showToast('网址格式不正确'); bmUrlInp.focus(); return; }
+      const title = (bmTitleInp.value.trim() || host).slice(0, 120);
+      const customIcon = bmIconInp.value.trim();
+      const canon = canonBmUrl(itemUrl);
+      const dup = (targetGroup.itemInfos || []).find((x) => {
+        if (editingBm && Number(x.id) === Number(editingBm.item.id)) return false;
+        return canonBmUrl(x.url) === canon;
+      });
+      if (dup) { showToast('该分组已存在相同网址的书签'); return; }
+
+      const existing = editingBm ? editingBm.item : null;
+      const movedGroup = Boolean(editingBm && Number(editingBm.origGroupId) !== gid);
+      const maxSort = (targetGroup.itemInfos || []).reduce((m, x) => Math.max(m, Number(x.sort || 0)), 0);
+      const sort = existing && !movedGroup ? Number(existing.sort || 1) : (maxSort + 1);
+
+      let iconObj;
+      if (customIcon) {
+        iconObj = {
+          itemType: 2,
+          src: customIcon,
+          text: (existing && existing.icon && existing.icon.text) || '',
+          backgroundColor: (existing && existing.icon && existing.icon.backgroundColor) || '#2b5aed',
+        };
+      } else {
+        iconObj = {
+          itemType: 3,
+          src: '/api/favicon?domain=' + encodeURIComponent(host),
+          text: (existing && existing.icon && existing.icon.text) || '',
+          backgroundColor: (existing && existing.icon && existing.icon.backgroundColor) || '#2b5aed',
+        };
+      }
+
+      const payload = {
+        itemIconGroupId: gid,
+        title,
+        url: itemUrl,
+        icon: iconObj,
+        openMethod: (existing && existing.openMethod) || 2,
+        sort,
+      };
+      if (existing) payload.id = existing.id;
+
+      bmBusy = true;
+      bmSaveBtn.disabled = true;
+      try {
+        const res = await api('/api/panel/itemIcon/edit', payload);
+        const savedId = (res && res.id) || (existing && existing.id);
+        const nextItem = {
+          id: savedId,
+          title,
+          url: itemUrl,
+          icon: iconObj,
+          openMethod: payload.openMethod,
+          sort,
+        };
+        if (existing) {
+          const origGroup = groupsData.find((g) => Number(g.id) === Number(editingBm.origGroupId));
+          if (movedGroup && origGroup) {
+            origGroup.itemInfos = (origGroup.itemInfos || []).filter((x) => Number(x.id) !== Number(existing.id));
+            targetGroup.itemInfos = [...(targetGroup.itemInfos || []), nextItem];
+          } else {
+            targetGroup.itemInfos = (targetGroup.itemInfos || []).map((x) => Number(x.id) === Number(existing.id) ? nextItem : x);
+          }
+        } else {
+          targetGroup.itemInfos = [...(targetGroup.itemInfos || []), nextItem];
+        }
+        closeBmForm();
+        if (bmFilterGroupSel.value !== '__all__' && Number(bmFilterGroupSel.value) !== gid) {
+          bmFilterGroupSel.value = String(gid);
+        }
+        syncLocalBookmarksUI(true);
+        showToast(existing ? '已更新书签' : '已添加书签');
+      } catch (err) {
+        showToast(err.message || '保存书签失败');
+      } finally {
+        bmBusy = false;
+        bmSaveBtn.disabled = false;
+      }
+    }
+
+    if (bmToggleBtn) {
+      bmToggleBtn.onclick = () => {
+        if (!bmFormEl.classList.contains('hidden') && !editingBm) {
+          closeBmForm();
+        } else {
+          openBmForm(null, null);
+        }
+      };
+    }
+    if (bmCancelBtn) bmCancelBtn.onclick = closeBmForm;
+    if (bmSaveBtn) bmSaveBtn.onclick = saveBmForm;
+    if (bmFilterGroupSel) bmFilterGroupSel.onchange = () => renderBookmarkModal({ keepScroll: false });
+    if (bmFilterQInp) bmFilterQInp.oninput = () => renderBookmarkModal({ keepScroll: false });
+    [bmTitleInp, bmUrlInp, bmIconInp].forEach((inp) => {
+      if (!inp) return;
+      inp.addEventListener('input', scheduleBmPreview);
+      inp.addEventListener('keydown', (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        if (e.key === 'Enter') { e.preventDefault(); saveBmForm(); }
+        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeBmForm(); }
+      });
+    });
+
     document.getElementById('manage-btn').onclick = () => {
+      closeBmForm();
+      if (bmFilterQInp) bmFilterQInp.value = '';
       renderGroupModal();
+      renderBookmarkModal({ resetToActive: true });
       loadWallpaperConfig();
       modal.classList.add('open');
     };
@@ -2282,12 +2986,21 @@
       const flat = [];
       for (const g of groupsList) {
         for (const it of (g.items || g.itemInfos || [])) {
-          if (it && it.url) flat.push({ groupTitle: g.title || '导入书签', item: it });
+          if (it && it.url && /^https?:\/\//i.test(String(it.url).trim())) {
+            flat.push({ groupTitle: g.title || '导入书签', item: it });
+          }
         }
       }
       if (!flat.length) {
         ioStatus.textContent = '未检测到有效网址书签';
         return;
+      }
+      const replaceChk = document.getElementById('import-replace-chk');
+      const replaceMode = Boolean(replaceChk && replaceChk.checked);
+      if (replaceMode) {
+        if (!confirm(`确定覆盖现有全部书签吗？\n现有分组和书签将被清空，并替换为本次文件中的 ${flat.length} 条书签。`)) {
+          return;
+        }
       }
       const impHtmlBtn = document.getElementById('import-html-btn');
       const impJsonBtn = document.getElementById('import-json-btn');
@@ -2305,19 +3018,24 @@
             byGroup.get(entry.groupTitle).push(entry.item);
           }
           const payload = Array.from(byGroup.entries()).map(([title, items]) => ({ title, items }));
-          ioStatus.textContent = `正在导入 ${Math.min(i + CHUNK, flat.length)} / ${flat.length}...`;
-          const res = await api('/api/panel/import', { groups: payload });
+          ioStatus.textContent = `${replaceMode ? '覆盖导入' : '正在导入'} ${Math.min(i + CHUNK, flat.length)} / ${flat.length}...`;
+          const body = i === 0 && replaceMode ? { groups: payload, mode: 'replace' } : { groups: payload };
+          const res = await api('/api/panel/import', body);
           totalGroups += res.addedGroups || 0;
           totalItems += res.addedItems || 0;
           totalSkipped += res.skippedItems || 0;
         }
-        ioStatus.textContent = `导入完成：新增 ${totalGroups} 个分组、${totalItems} 个书签（跳过重复 ${totalSkipped} 个）`;
+        ioStatus.textContent = replaceMode
+          ? `覆盖同步完成：共写入 ${totalGroups} 个分组、${totalItems} 个书签`
+          : `导入完成：新增 ${totalGroups} 个分组、${totalItems} 个书签（跳过重复 ${totalSkipped} 个）`;
         await loadApp();
         renderGroupModal();
+        if (typeof renderBookmarkModal === 'function') renderBookmarkModal({ resetToActive: true });
       } finally {
         isImporting = false;
         impHtmlBtn.disabled = false;
         impJsonBtn.disabled = false;
+        if (replaceChk) replaceChk.checked = false;
       }
     }
 
