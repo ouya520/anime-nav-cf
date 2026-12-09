@@ -2295,17 +2295,31 @@
     const FS_EXIT_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>';
 
     let pureIdleTimer = null;
+    let pureHoverControls = false;
     const isCoarsePointer = () => Boolean(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
 
     function schedulePureIdle() {
       clearTimeout(pureIdleTimer);
       document.documentElement.classList.remove('wp-pure-idle');
-      if (!document.documentElement.classList.contains('wp-pure') || isCoarsePointer()) return;
+      if (!document.documentElement.classList.contains('wp-pure') || isCoarsePointer() || pureHoverControls) return;
       pureIdleTimer = setTimeout(() => {
-        if (document.documentElement.classList.contains('wp-pure')) {
+        if (document.documentElement.classList.contains('wp-pure') && !pureHoverControls) {
           document.documentElement.classList.add('wp-pure-idle');
         }
       }, 2000);
+    }
+
+    const wpControlsEl = document.getElementById('wp-controls');
+    if (wpControlsEl) {
+      wpControlsEl.addEventListener('mouseenter', () => {
+        pureHoverControls = true;
+        clearTimeout(pureIdleTimer);
+        document.documentElement.classList.remove('wp-pure-idle');
+      });
+      wpControlsEl.addEventListener('mouseleave', () => {
+        pureHoverControls = false;
+        if (document.documentElement.classList.contains('wp-pure')) schedulePureIdle();
+      });
     }
 
     function setPureMode(on) {
@@ -2347,6 +2361,7 @@
           const active = Boolean(document.fullscreenElement);
           wpFullscreenBtn.innerHTML = active ? FS_EXIT_SVG : FS_ENTER_SVG;
           wpFullscreenBtn.title = active ? '退出全屏 (F)' : '全屏查看 (F)';
+          if (document.documentElement.classList.contains('wp-pure')) schedulePureIdle();
         });
       }
     }
@@ -2380,11 +2395,14 @@
           const pad = (n) => String(n).padStart(2, '0');
           const d = new Date();
           const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+          if (!blob || !blob.size) throw new Error('原图数据为空');
           const dlUrl = URL.createObjectURL(blob);
           const a = document.createElement('a');
           a.href = dlUrl;
           a.download = `wallpaper-${mode}-${stamp}.${ext}`;
+          document.body.appendChild(a);
           a.click();
+          a.remove();
           setTimeout(() => URL.revokeObjectURL(dlUrl), 1000);
           showToast('已开始下载当前原图');
         } catch (err) {
@@ -2412,7 +2430,12 @@
         swipeTracking = false;
         return;
       }
-      swipeStartX = e.touches[0].clientX;
+      const x = e.touches[0].clientX;
+      if (x < 28 || x > window.innerWidth - 28) {
+        swipeTracking = false;
+        return;
+      }
+      swipeStartX = x;
       swipeStartY = e.touches[0].clientY;
       swipeTracking = true;
     }, { passive: true });
